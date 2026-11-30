@@ -1,5 +1,13 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.39.0 — Pixel-Perfect Pure JavaScript Trading Chart Library
+ * BADI-CHARTS-V2 v2.40.0 — Pixel-Perfect Pure JavaScript Trading Chart Library
+ *
+ * v2.40.0 — AXIS MOUSE POWER: the price axis is a live scale handle (drag =
+ *   vertical scale anchored at the cursor, wheel = vertical zoom, double-
+ *   click = reset to auto-fit) and the time axis is a zoom handle (drag =
+ *   horizontal zoom, double-click = reset). The bar-close countdown now also
+ *   renders as a second full-slot axis tag under the current-price tag.
+ *   Same contract as the WebGL edition (minus the ⊕ alert chip — the 2D
+ *   edition has no alerts engine).
  *
  * A lightweight, dependency-free candlestick charting library built entirely
  * with the HTML5 Canvas API. Inspired by TradingView Lightweight Charts.
@@ -378,7 +386,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.39.0';
+const VERSION = '2.40.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1610,6 +1618,7 @@ class TradingChart {
         if (cd.fontSize) this._countdown.fontSize = cd.fontSize;
         if (cd.offsetX != null) this._countdown.offsetX = cd.offsetX;
         if (cd.offsetY != null) this._countdown.offsetY = cd.offsetY;
+        if (cd.axisTag != null) this._countdown.axisTag = !!cd.axisTag;
       }
     }
 
@@ -3410,7 +3419,7 @@ class TradingChart {
       // Only serve moves that the canvas handler missed (pointer outside the
       // canvas during an active drag). Normal in-canvas moves are handled by
       // the canvas listener; this avoids double-processing.
-      const dragging = this.isDragging || this._dragHandle || this._dragWhole || this._paneResize;
+      const dragging = this.isDragging || this._dragHandle || this._dragWhole || this._paneResize || this._axisDrag;
       if (!dragging) return;
       const r = this.canvas.getBoundingClientRect();
       const inside = e.clientX >= r.left && e.clientX <= r.right &&
@@ -3872,6 +3881,13 @@ class TradingChart {
                     this._replayHover || this._overDropdownRect(x, y) ||
                     this._overCustomReplayRect(x, y);   // v2.35.0: custom replay UI = controls
       try { this.canvas.style.cursor = onCtl ? 'pointer' : 'default'; } catch (_) {}
+    } else if (this._axisDrag) {
+      // v2.40.0: keep the axis resize cursor for the whole gesture
+      try { this.canvas.style.cursor = this._axisDrag.type === 'price' ? 'ns-resize' : 'ew-resize'; } catch (_) {}
+    } else if (!this._overUIFlag && this.activeTool === 'cursor' &&
+               (this.inPriceAxis(x, y) || this.inTimeAxis(x, y))) {
+      // v2.40.0: axis hover affordance — resize cursor per axis
+      try { this.canvas.style.cursor = this.inPriceAxis(x, y) ? 'ns-resize' : 'ew-resize'; } catch (_) {}
     } else if (this.activeTool === 'cursor') {
       // v2.22.1 (TradingView affordance): a 'move' cursor over a selectable
       // drawing tells the user it can be grabbed and dragged. Cheap
@@ -3891,6 +3907,13 @@ class TradingChart {
         }
       }
       try { this.canvas.style.cursor = cur; } catch (_) {}
+    }
+
+    // v2.40.0: axis drag in flight — price axis scales vertically, time axis
+    // zooms horizontally. Fully consumes the gesture: no pan, no momentum.
+    if (this._axisDrag) {
+      this._applyAxisDrag(x, y);
+      return;
     }
 
     // v2.13.0: Per-pane separator drag — handle BEFORE everything else so the
@@ -4427,6 +4450,35 @@ class TradingChart {
         }
       }
     }
+    // v2.40.0 (TradingView): axis interactions. The price axis is a scale
+    // handle (drag = vertical zoom anchored at the press point, wheel =
+    // vertical zoom, double-click = reset) and the time axis is a zoom
+    // handle (drag = horizontal zoom).
+    if (this.activeTool === 'cursor' && !this._overUI(x, y)) {
+      if (this.inPriceAxis(x, y)) {
+        const tgt = this._scaleTargetAt(x, y);
+        const base = tgt.scale && tgt.scale._priceRange;
+        if (base && isFinite(base.min) && isFinite(base.max)) {
+          const y0 = Math.min(Math.max(y, tgt.top), tgt.bottom);
+          this._axisDrag = {
+            type: 'price', key: tgt.key, top: tgt.top, bottom: tgt.bottom,
+            startY: y, base: { min: base.min, max: base.max },
+            anchor: tgt.scale.coordinateToLogical(y0 - tgt.top, 0),
+            moved: false
+          };
+          try { this.canvas.style.cursor = 'ns-resize'; } catch (_) {}
+        }
+        return;
+      }
+      if (this.inTimeAxis(x, y)) {
+        this._axisDrag = {
+          type: 'time', startX: x, anchorX: x,
+          anchorIdx: this.xToIndex(x), baseBS: this.barSpacing, moved: false
+        };
+        try { this.canvas.style.cursor = 'ew-resize'; } catch (_) {}
+        return;
+      }
+    }
     if (this.activeTool === 'cursor') {
       if (this.inChartArea(x, y)) {
         // v2.7.0: Handle drag takes priority over body hit
@@ -4542,6 +4594,12 @@ class TradingChart {
       try { this.canvas.style.cursor = ''; } catch (_) {}
       this.invalidate();
     }
+    // v2.40.0: end an axis drag — 1:1 gesture, never starts momentum
+    if (this._axisDrag) {
+      this._axisDrag = null;
+      try { this.canvas.style.cursor = ''; } catch (_) {}
+      this.invalidate();
+    }
     if (this.isDragging) {
       this.isDragging = false;
       // v2.4.0+: Start momentum scrolling if the pan velocity is significant
@@ -4580,6 +4638,68 @@ class TradingChart {
     //   drawing when the pointer briefly leaves the canvas mid-gesture.
   }
 
+  /* ------------------- v2.40.0: Axis Mouse Interactions ------------------- */
+  // TradingView/Vela-style axis behavior: the price-axis strip and the
+  // time-axis strip are interactive surfaces of their own.
+  //   • price axis drag  → vertical scale (manual range anchored at cursor)
+  //   • time axis drag   → horizontal zoom (barSpacing anchored at cursor)
+  //   • wheel on axes    → zooms that axis' dimension
+  //   • double-click     → resets that axis (price scale / view)
+  // Manual ranges live in this._manualRanges ('main' or a pane id) and are
+  // applied by autoScale() INSTEAD of the auto range until cleared.
+  _scaleTargetAt(x, y) {
+    // Which scale does the pointer own on the price-axis strip? A pane's
+    // own scale when over that pane's rows, the main price scale otherwise.
+    for (const pane of this._panes) {
+      if (pane.scale && y >= pane.top && y <= pane.bottom) {
+        return { key: pane.id, scale: pane.scale, top: pane.top, bottom: pane.bottom };
+      }
+    }
+    return { key: 'main', scale: this.priceScale, top: this.priceTop, bottom: this.priceBottom };
+  }
+  _setManualRange(key, min, max) {
+    if (!this._manualRanges) this._manualRanges = {};
+    this._manualRanges[key] = { min: min, max: max };
+  }
+  _manualScaleFor(key) {
+    if (key === 'main') return this.priceScale;
+    const pane = this._panes.find(p => p.id === key);
+    return pane ? pane.scale : null;
+  }
+  // Live drag update. Price axis: F = exp(-dy·k) — drag DOWN shrinks the
+  // visible range = zoom IN (candles stretch), drag UP = zoom out; the price
+  // under the press point stays under the pointer for the whole drag (the
+  // range is scaled around that anchor). Time axis: bs = bs0·exp(dx·k) —
+  // drag RIGHT widens the bars = zoom IN; the bar under the press point
+  // stays under the pointer (same anchor algebra as the wheel zoom).
+  _applyAxisDrag(x, y) {
+    const d = this._axisDrag;
+    if (!d) return;
+    if (d.type === 'price') {
+      const dy = y - d.startY;
+      if (Math.abs(dy) > 2) d.moved = true;
+      const F = Math.exp(-clamp(dy, -600, 600) * 0.0035);
+      if (!this._manualScaleFor(d.key)) { this._axisDrag = null; return; }
+      this._setManualRange(d.key,
+        d.anchor + (d.base.min - d.anchor) * F,
+        d.anchor + (d.base.max - d.anchor) * F);
+      this.autoScale();
+    } else {
+      const dx = x - d.startX;
+      if (Math.abs(dx) > 2) d.moved = true;
+      const N = this.sim.candles.length;
+      if (N === 0) return;
+      const bs = clamp(d.baseBS * Math.exp(clamp(dx, -600, 600) * 0.004),
+                       this.minBarSpacing, this.maxBarSpacing);
+      this.barSpacing = bs;
+      this.rightOffset = (this.chartRight - d.anchorX) / bs - (N - 1 - d.anchorIdx);
+      this.constrainRightOffset();
+      this.invalidateTimeMarks();
+      this.autoScale();
+      this.crosshairIndex = Math.max(0, this.xToIndex(x));
+    }
+  }
+
   onWheel(e) {
     // v2.14.0: preventDefault() only AFTER the area check, so page scrolling
     // is never hijacked when the wheel crosses the canvas edge.
@@ -4599,9 +4719,35 @@ class TradingChart {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
-    if (!this.inChartArea(x, y) && !this.inPriceAxis(x, y)) return;  // no hijack outside the chart
+    if (!this.inChartArea(x, y) && !this.inPriceAxis(x, y) && !this.inTimeAxis(x, y)) return;  // no hijack outside the chart
     e.preventDefault();
     this._touchInteract();   // v2.15.0: bypass the rebuild budget while zooming
+    // v2.40.0 (TradingView): wheel ON the price axis zooms VERTICALLY — the
+    // range scales around the price under the cursor. Wheel up = zoom IN
+    // (range shrinks; mirrored vs the horizontal formula, where the "range"
+    // is the bar spacing). The time axis falls through to the horizontal
+    // zoom below.
+    if (!this.inChartArea(x, y) && this.inPriceAxis(x, y)) {
+      const tgt = this._scaleTargetAt(x, y);
+      const base = tgt.scale && tgt.scale._priceRange;
+      if (base && isFinite(base.min) && isFinite(base.max)) {
+        const _dm = (typeof e.deltaMode === 'number') ? e.deltaMode : 0;
+        const _mf = (_dm === 1) ? 33 : (_dm === 2) ? 800 : 1;
+        const _dy = (e.deltaY || 0) * _mf;
+        const _dx = (e.deltaX || 0) * _mf;
+        if (Math.abs(_dy) >= Math.abs(_dx)) {
+          const _delta = -_dy;
+          const F = Math.exp(-clamp(_delta, -240, 240) * 0.004);
+          const y0 = Math.min(Math.max(y, tgt.top), tgt.bottom);
+          const anchor = tgt.scale.coordinateToLogical(y0 - tgt.top, 0);
+          this._setManualRange(tgt.key,
+            anchor + (base.min - anchor) * F,
+            anchor + (base.max - anchor) * F);
+          this.autoScale();
+        }
+      }
+      return;
+    }
     // Normalize deltaMode to PIXEL units.
     const dm = (typeof e.deltaMode === 'number') ? e.deltaMode : 0;
     const modeFactor = (dm === 1) ? 33 : (dm === 2) ? 800 : 1;
@@ -4743,6 +4889,23 @@ class TradingChart {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
+    // v2.40.0 (TradingView): double-click on the PRICE AXIS resets that
+    // scale's manual range (auto-fit returns); double-click on the TIME
+    // AXIS resets the horizontal zoom (barSpacing + right edge).
+    if (this.inPriceAxis(x, y)) {
+      const tgt = this._scaleTargetAt(x, y);
+      if (this._manualRanges && this._manualRanges[tgt.key]) {
+        delete this._manualRanges[tgt.key];
+        this.autoScale();
+        this.showToast('Price scale reset');
+      }
+      return;
+    }
+    if (this.inTimeAxis(x, y)) {
+      this.resetView();
+      this.showToast('Chart zoom reset');
+      return;
+    }
     const paneId = this._hitPaneSeparator(x, y);
     if (paneId != null) {
       if (this._paneHUsers[paneId] != null) {
@@ -4931,6 +5094,8 @@ class TradingChart {
 
   resetView() {
     this._cancelZoomAnim();   // v2.39.0: a pending zoom glide must not fight the reset
+    if (this._manualRanges) this._manualRanges = {};   // v2.40.0: fresh scales
+    this._axisDrag = null;
     this.barSpacing = 8;
     this.rightOffset = 4;
     this.constrainRightOffset();
@@ -5265,7 +5430,10 @@ class TradingChart {
       min = mid - minSpan / 2;
       max = mid + minSpan / 2;
     }
-    this.priceScale.setRange(min, max);
+    // v2.40.0: manual axis scale (price-axis drag / wheel) overrides the
+    // auto range until double-click on the axis or resetView clears it.
+    const _mr = (this._manualRanges && this._manualRanges.main) || null;
+    this.priceScale.setRange(_mr ? _mr.min : min, _mr ? _mr.max : max);
     this.priceScale.rebuildMarks();
 
     // Volume scale (0 to maxVol)
@@ -5330,7 +5498,9 @@ class TradingChart {
         pane.scale = new PriceScale({scaleMargins: {top: 0.12, bottom: 0.08}, base: 100});
       }
       pane.scale.setHeight(pane.height || 100);
-      pane.scale.setRange(pMin - pad, pMax + pad);
+      // v2.40.0: per-pane manual scale (dragged/wheel-zoomed on the axis)
+      const _pmr = (this._manualRanges && this._manualRanges[pane.id]) || null;
+      pane.scale.setRange(_pmr ? _pmr.min : pMin - pad, _pmr ? _pmr.max : pMax + pad);
       // v2.15.0 FIX (regression): the pane formatter was built as
       // PriceFormatter(pBase, pDecimals) — pDecimals was misused as minMove,
       // so pDecimals < 10 rounded every label to even values or "0" (MACD on
@@ -5976,6 +6146,7 @@ class TradingChart {
     if (opts.fontSize != null) this._countdown.fontSize = opts.fontSize;
     if (opts.offsetX != null) this._countdown.offsetX = opts.offsetX;
     if (opts.offsetY != null) this._countdown.offsetY = opts.offsetY;
+    if (opts.axisTag != null) this._countdown.axisTag = !!opts.axisTag;
     if (opts.enabled != null) this._countdown.enabled = !!opts.enabled;
     this._syncCountdownTimer();
     this.invalidate();
@@ -9731,6 +9902,26 @@ class TradingChart {
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, this.W - 6, clampedY + 9);
     ctx.textAlign = 'left';
+    // v2.40.0 (TradingView): countdown as a SECOND full-slot axis tag right
+    // below the current-price tag ("00:50"). Same strip geometry; flips
+    // ABOVE the price tag when there is no room below; hidden when the
+    // countdown is disabled/paused (see _countdownTagText).
+    const cdText = (this._countdown && this._countdown.enabled && this._countdown.axisTag !== false)
+      ? this._countdownTagText() : null;
+    if (cdText) {
+      let cdY = clampedY + 20;
+      const cdMaxY = (this.layout.paneBottom || this.chartBottom) - 19;
+      if (cdY > cdMaxY) cdY = clampedY - 20;
+      if (cdY >= this.chartTop) {
+        ctx.fillStyle = (this.theme.cardBg || '#1e222d');
+        ctx.fillRect(this.chartRight, cdY, stripW, 18);
+        ctx.fillStyle = (this._countdown && this._countdown.color) || this.theme.textDim;
+        ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
+        ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+        ctx.fillText(cdText, this.W - 6, cdY + 9);
+        ctx.textAlign = 'left';
+      }
+    }
   }
 
   /* --------------------------- Countdown (v2.13.0) ----------------------- */
@@ -9757,8 +9948,51 @@ class TradingChart {
   // countdown pinned at "99". Now 'auto' picks the unit from remainingSec
   // DIRECTLY — always 2 digits, never a clamped "99". See chart-webgl.js
   // drawCountdown for the full table.
+  // v2.40.0: countdown text for the price-axis tag (TradingView shows the
+  // bar-close countdown under the current-price tag). Mirrors the
+  // remaining-time rules of drawCountdown (replay-aware, clamped to tf-1);
+  // returns null when the tag must be hidden.
+  _countdownTagText() {
+    if (!this._countdown || !this._countdown.enabled) return null;
+    const N = this.sim.candles.length;
+    if (N === 0) return null;
+    const last = this.sim.candles[N - 1];
+    if (!last || !last.time) return null;
+    const tfSec = Math.round((this.timeframe.ms || 60000) / 1000);
+    let rs;
+    if (this.replay && this.replay.active) {
+      if (!this.replay.playing) return null;
+      const p = Math.max(0, Math.min(1, this.replay._progress));
+      rs = Math.max(0, Math.round(tfSec * (1 - p)));
+    } else {
+      rs = (last.time + tfSec) - Math.floor(Date.now() / 1000);
+      if (rs < 0) rs = 0;
+    }
+    if (rs >= tfSec) rs = tfSec - 1;
+    const fmt = this._countdown.format || 'auto';
+    if (fmt === 'hh:mm:ss') {
+      return pad2(Math.floor(rs / 3600)) + ':' + pad2(Math.floor((rs % 3600) / 60)) + ':' + pad2(rs % 60);
+    }
+    if (fmt === 'hh:mm') {
+      return pad2(Math.floor(rs / 3600)) + ':' + pad2(Math.floor((rs % 3600) / 60));
+    }
+    if (fmt === 'mm:ss') return Math.floor(rs / 60) + ':' + pad2(rs % 60);
+    if (fmt === 'ss') return pad2(rs % 60);
+    if (fmt === 'mm') return pad2(Math.min(99, Math.floor(rs / 60)));
+    if (fmt === 'hh') return pad2(Math.min(99, Math.floor(rs / 3600)));
+    // 'auto' — timeframe-based shape (v2.38.2 semantics)
+    if (tfSec <= 60) return pad2(rs % 60);
+    if (tfSec < 3600) return pad2(Math.floor(rs / 60)) + ':' + pad2(rs % 60);
+    return pad2(Math.floor(rs / 3600)) + ':' + pad2(Math.floor((rs % 3600) / 60)) + ':' + pad2(rs % 60);
+  }
+
   drawCountdown(now) {
     if (!this._countdown || !this._countdown.enabled) return;
+    // v2.40.0: the price-AXIS tag (drawn by drawCurrentPriceLine, TradingView
+    // "00:50" under the current-price tag) replaces the floating digits next
+    // to the forming candle — two copies of the same number read as a bug.
+    // Opt out with countdown.axisTag=false to get the floating digits back.
+    if (this._countdown.axisTag !== false) return;
     const candles = this.sim.candles;
     const N = candles.length;
     if (N === 0) return;
