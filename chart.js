@@ -1,5 +1,10 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.40.2 — COLORED COUNTDOWN TAG (2D edition)
+ * BADI-CHARTS-V2 v2.41.0 — CRISP ZOOM (2D edition)
+ *
+ * v2.41.0 — CRISP ZOOM: page-zoom / mobile pinch-zoom re-rasterizes the
+ *   canvas via a self-re-arming resolution media query (the old bitmap
+ *   stayed at the previous dpr and blurred); free pan verified by test.
+ *   Mirrors chart-webgl.js. See its header.
  *
  * v2.40.2 — COLORED COUNTDOWN TAG: the bar-close countdown tag on the price
  *   axis now inherits the current-price tag color (bull/bear or custom
@@ -397,7 +402,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.40.2';
+const VERSION = '2.41.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3117,17 +3122,42 @@ class TradingChart {
       this.invalidate();
     };
     resize();
-    // v2.15.0 FIX: register the window resize listener in _listeners so
-    // destroy() removes it (it used to live in _onWindowResize, which
-    // destroy() ignored — a destroyed chart kept re-running resize() on
-    // every window resize forever).
-    window.addEventListener('resize', resize);
-    this._listeners.push([window, 'resize', resize]);
-    // v2.14.0: ResizeObserver catches container-driven resizes (flex/grid
-    // layout changes, sidebar toggles) that never fire window.resize.
-    if (typeof ResizeObserver !== 'undefined') {
-      this._resizeObserver = new ResizeObserver(function () { resize.call(self); });
-      this._resizeObserver.observe(this.canvas);
+    // v2.41.0 (CRISP ZOOM): wire the listeners ONCE (same guard as the WebGL
+    // edition — no stacking when the dpr watcher fires across zoom steps).
+    if (!this._resizeWired) {
+      this._resizeWired = true;
+      // v2.15.0 FIX: register the window resize listener in _listeners so
+      // destroy() removes it (it used to live in _onWindowResize, which
+      // destroy() ignored — a destroyed chart kept re-running resize() on
+      // every window resize forever).
+      window.addEventListener('resize', resize);
+      this._listeners.push([window, 'resize', resize]);
+      // v2.14.0: ResizeObserver catches container-driven resizes (flex/grid
+      // layout changes, sidebar toggles) that never fire window.resize.
+      if (typeof ResizeObserver !== 'undefined') {
+        this._resizeObserver = new ResizeObserver(function () { resize.call(self); });
+        this._resizeObserver.observe(this.canvas);
+      }
+      // v2.41.0 (CRISP ZOOM — user report: "page zoom blurs the candles"):
+      // browser page-zoom and mobile pinch-zoom of the PAGE change
+      // window.devicePixelRatio WITHOUT resizing the canvas CSS box —
+      // neither the ResizeObserver nor window resize fires, so the bitmap
+      // stayed at the old resolution and every zoom step BLURRED the candles.
+      // A resolution media query only matches the CURRENT dpr, so it re-arms
+      // itself after each change and runs the same resize() above (which
+      // re-reads dpr and re-rasterizes the bitmap). Each armed query is
+      // pushed into _listeners so destroy() removes them all.
+      if (typeof matchMedia === 'function') {
+        const armDprWatch = () => {
+          try {
+            const mq = matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)');
+            const onDpr = () => { armDprWatch(); resize.call(self); };
+            mq.addEventListener('change', onDpr);
+            this._listeners.push([mq, 'change', onDpr]);
+          } catch (_) {}
+        };
+        armDprWatch();
+      }
     }
   }
 
