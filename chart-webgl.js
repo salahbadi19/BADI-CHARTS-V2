@@ -1,7 +1,7 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.41.0 — CRISP ZOOM (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.41.1 — CRISP ZOOM (chart-webgl.js)
  *
- * v2.41.0 — CRISP ZOOM + FREE PAN HARDENING (this release):
+ * v2.41.1 — CRISP ZOOM + VELA FREE PAN (this release):
  *   • PAGE ZOOM NO LONGER BLURS THE CANDLES (user report: "page zoom in/out
  *     blurs the candles"): browser page-zoom and mobile pinch-zoom of the
  *     PAGE change window.devicePixelRatio WITHOUT resizing the canvas CSS
@@ -10,9 +10,16 @@
  *     now watches the dpr and re-rasterizes the 2D bitmap + GL bitmap +
  *     viewport on every change. Listener wiring guarded (_resizeWired) so
  *     nothing stacks across zoom steps; destroy() removes the watchers.
- *   • Free pan verified by test: dragging the plot moves the candles freely
- *     in both directions (±10 screens of empty space, TradingView-style),
- *     touch one-finger pan included. Fixed in BOTH engines. Tests 12/12.
+ *   • VELA FREE PAN (user report: "the candles must be movable freely in the
+ *     chart — dragging the price axis up/down moves the candles up/down,
+ *     and every direction of moving them from their place"): the chart
+ *     content is now FULLY draggable. Dragging the plot pans BOTH axes at
+ *     once (2D), dragging the PRICE AXIS moves the candles up/down 1:1
+ *     (it no longer squeezes the range — vertical zoom stays on the
+ *     wheel), dragging the TIME AXIS scrolls the chart (it no longer
+ *     zooms the bars), and a real flick on any of them COASTS with
+ *     momentum before settling. Touch: one-finger drag pans both axes.
+ *     Double-click an axis resets to auto-fit. Fixed in BOTH engines.
  *   • The bar-close countdown tag on the price axis (the "00:50" slot under
  *     the current-price tag) now inherits the CURRENT-PRICE TAG COLOR
  *     (green when the forming candle is bullish, red when bearish — or the
@@ -480,7 +487,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.41.0';
+const VERSION = '2.41.1';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3446,6 +3453,11 @@ class TradingChart {
     // applied with friction in the render loop until it falls below threshold.
     this._momentum = null;          // { velocity: px/ms, lastTime: ms }
     this._panVelocity = 0;          // current tracked velocity during active drag
+    this._vPanVel = 0;              // v2.41.1 FREE PAN: vertical pan velocity (px/ms) during drag
+    this._vMomentum = null;         // v2.41.1 FREE PAN: vertical inertia { velocity, lastTime }
+    this._lastVTgt = null;          // v2.41.1 FREE PAN: pane scale target for the vertical inertia
+    this._panVOn = false;           // v2.41.1 FREE PAN: vertical component engaged (3px threshold)
+    this._panVTgt = null;           // v2.41.1 FREE PAN: pane scale target of the active drag
     this._lastPanX = 0;             // last X position during drag (for velocity calc)
     this._lastPanTime = 0;          // last timestamp during drag
     // v2.6.0: Gentler momentum — higher friction (stops sooner) + stronger
@@ -3470,6 +3482,7 @@ class TradingChart {
     //      of the chart width from either the left or right edge of the chart
     //      area. A center drag is precise — it should never fling.
     this._momentumFastVelocity = 0.45; // px/ms ≈ 450 px/s — real flick, not a nudge
+    this._vMomentumFastVelocity = 0.25; // v2.41.1 FREE PAN: vertical flick threshold (gentler — a modest up/down flick coasts)
     this._momentumEdgeRatio    = 0.20; // 20% of chart width from each side = edge zone
     // v2.12.0: Per-frame offscreen-rebuild budget — at most 2 indicators rebuild
     // their cached bitmap in a single frame. When many indicators all need a
@@ -5455,7 +5468,9 @@ class TradingChart {
     const touches = e.touches;
     // v2.4.0+: Cancel any active momentum when the user starts a new touch
     this._momentum = null;
+    this._vMomentum = null;   // v2.41.1 FREE PAN: a new touch cancels vertical inertia too
     this._panVelocity = 0;
+    this._vPanVel = 0;
     this._cancelZoomAnim();   // v2.39.0: touch takes the viewport over directly
     this._lastPanTime = 0;
     // A real touch started → clear the synthetic-mouse guard window.
@@ -5467,6 +5482,13 @@ class TradingChart {
       this.touchStartX = t.clientX - r.left;
       this.touchStartY = t.clientY - r.top;
       this.touchStartRightOffset = this.rightOffset;
+      // v2.41.1 FREE PAN: one-finger drag pans BOTH axes — the vertical
+      // component engages after 3px so horizontal swipes keep auto-fit.
+      this._panVOn = false;
+      this._panVTgt = this._scaleTargetAt(this.touchStartX, this.touchStartY);
+      this._lastPanY = this.touchStartY;
+      this._vPanVel = 0;
+      this._vPanSamples = null;
       this.isDragging = true;
       this.mouseX = this.touchStartX;
       this.mouseY = this.touchStartY;
@@ -5670,6 +5692,12 @@ class TradingChart {
       this.rightOffset = this.touchStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
+      // v2.41.1 FREE PAN: vertical component — the candles follow the
+      // finger up/down from their place (Vela-style free movement).
+      const dyT = y - this.touchStartY;
+      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
+      const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
+      if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
       // v2.4.0+: Track velocity for momentum scrolling (touch)
       const now = performance.now();
       const dt = now - this._lastPanTime;
@@ -5680,7 +5708,11 @@ class TradingChart {
         if (this._panVelocity > this._momentumMaxVelocity) this._panVelocity = this._momentumMaxVelocity;
         if (this._panVelocity < -this._momentumMaxVelocity) this._panVelocity = -this._momentumMaxVelocity;
       }
+      // v2.41.1 FREE PAN: track the pointer y — release velocity comes from
+      // this sample ring (_vReleaseVel), not from per-event EMA.
+      this._vTrack(y);
       this._lastPanX = x;
+      this._lastPanY = y;
       this._lastPanTime = now;
       if (this.inChartArea(x, y)) {
         const idx = this.xToIndex(x);
@@ -5732,6 +5764,13 @@ class TradingChart {
       if (this._shouldStartMomentum(this.touchStartX)) {
         this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
       }
+      // v2.41.1 FREE PAN: a vertical flick coasts too (up/down inertia).
+      const fv = this._vReleaseVel();   // v2.41.1 FREE PAN: window velocity
+      if (this._panVOn && Math.abs(fv) > this._vMomentumFastVelocity) {
+        this._lastVTgt = this._panVTgt;
+        this._vMomentum = { velocity: fv, lastTime: performance.now() };
+      }
+      this._panVOn = false;
       this._panVelocity = 0;
       this._lastPanTime = 0;
     }
@@ -5984,6 +6023,14 @@ class TradingChart {
       this.rightOffset = this.dragStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
+      // v2.41.1 FREE PAN: vertical component — dragging up/down in the plot
+      // MOVES the candles up/down from their place (Vela-style 2D pan). The
+      // vertical engages after 3px so a pure horizontal pan never freezes
+      // auto-fit; a diagonal drag pans both axes at once.
+      const dyT = y - (this.dragStartY === undefined ? y : this.dragStartY);
+      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
+      const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
+      if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
       // v2.4.0+: Track velocity for momentum scrolling
       const now = performance.now();
       const dt = now - this._lastPanTime;
@@ -5995,7 +6042,11 @@ class TradingChart {
         if (this._panVelocity > this._momentumMaxVelocity) this._panVelocity = this._momentumMaxVelocity;
         if (this._panVelocity < -this._momentumMaxVelocity) this._panVelocity = -this._momentumMaxVelocity;
       }
+      // v2.41.1 FREE PAN: track the pointer y — release velocity comes from
+      // this sample ring (_vReleaseVel), not from per-event EMA.
+      this._vTrack(y);
       this._lastPanX = x;
+      this._lastPanY = y;
       this._lastPanTime = now;
     } else if (this.currentDrawing) {
       this.updateCurrentDrawing(x, y);
@@ -6221,8 +6272,12 @@ class TradingChart {
 
     // v2.4.0+: Cancel any active momentum when the user starts a new interaction
     this._momentum = null;
+    this._vMomentum = null;   // v2.41.1 FREE PAN: a new press cancels vertical inertia too
     this._panVelocity = 0;
+    this._vPanVel = 0;
+    this._vPanSamples = null;
     this._lastPanTime = 0;
+    this._panVOn = false;
 
     // 0a. v2.31.0: Chart settings card (topmost overlay, checked FIRST)
     const csHit = this._hitChartSettingsCard(x, y);
@@ -6527,17 +6582,26 @@ class TradingChart {
             type: 'price', key: tgt.key, top: tgt.top, bottom: tgt.bottom,
             startY: y, base: { min: base.min, max: base.max },
             anchor: tgt.scale.coordinateToLogical(y0 - tgt.top, 0),
+            lastY: y, lastT: 0,   // v2.41.1 FREE PAN: 1:1 translate + flick velocity
             moved: false
           };
+          this._vPanVel = 0;
+          this._vPanSamples = null;
           try { this.canvas.style.cursor = 'ns-resize'; } catch (_) {}
         }
         return;
       }
       if (this.inTimeAxis(x, y)) {
+        // v2.41.1 FREE PAN: the time axis now SCROLLS the chart (drag right
+        // pulls the past into view) instead of zooming the bars.
         this._axisDrag = {
-          type: 'time', startX: x, anchorX: x,
-          anchorIdx: this.xToIndex(x), baseBS: this.barSpacing, moved: false
+          type: 'time', startX: x,
+          startRO: this.rightOffset,
+          moved: false
         };
+        this._lastPanX = x;
+        this._lastPanTime = 0;
+        this._panVelocity = 0;
         try { this.canvas.style.cursor = 'ew-resize'; } catch (_) {}
         return;
       }
@@ -6590,6 +6654,14 @@ class TradingChart {
         this.dragStartX = x;
         this.dragStartRightOffset = this.rightOffset;
         this._cancelZoomAnim();
+        // v2.41.1 FREE PAN: remember the press point + the pane scale under
+        // the cursor (main or indicator pane) — the drag pans BOTH axes.
+        this.dragStartY = y;
+        this._panVOn = false;
+        this._panVTgt = this._scaleTargetAt(x, y);
+        this._lastPanY = y;
+        this._vPanVel = 0;
+        this._vPanSamples = null;
       } else {
         this.deselectDrawing();
       }
@@ -6663,10 +6735,26 @@ class TradingChart {
       try { this.canvas.style.cursor = ''; } catch (_) {}
       this.invalidate();
     }
-    // v2.40.0: end an axis drag — 1:1 gesture, never starts momentum
+    // v2.41.1 FREE PAN: end an axis drag — a real flick now COASTS (the
+    // "what follows the movement" feel): price axis → vertical inertia,
+    // time axis → horizontal momentum. Slow precise drags stop dead.
     if (this._axisDrag) {
+      const ad = this._axisDrag;
       this._axisDrag = null;
       try { this.canvas.style.cursor = ''; } catch (_) {}
+      if (ad.moved) {
+        if (ad.type === 'price') {
+          const fv = this._vReleaseVel();   // v2.41.1 FREE PAN: window velocity
+          if (Math.abs(fv) > this._vMomentumFastVelocity) {
+            this._lastVTgt = { key: ad.key, scale: this._manualScaleFor(ad.key), top: ad.top, bottom: ad.bottom };
+            this._vMomentum = { velocity: fv, lastTime: performance.now() };
+          }
+        } else if (Math.abs(this._panVelocity) > this._momentumFastVelocity) {
+          this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
+          this._panVelocity = 0;
+          this._lastPanTime = 0;
+        }
+      }
       this.invalidate();
     }
     if (this.isDragging) {
@@ -6676,6 +6764,14 @@ class TradingChart {
       if (this._shouldStartMomentum(this.dragStartX)) {
         this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
       }
+      // v2.41.1 FREE PAN: a vertical flick coasts too (no edge-zone rule —
+      // vertical repositioning is precise; only a real flick keeps moving).
+      const fv = this._vReleaseVel();   // v2.41.1 FREE PAN: window velocity
+      if (this._panVOn && Math.abs(fv) > this._vMomentumFastVelocity) {
+        this._lastVTgt = this._panVTgt;
+        this._vMomentum = { velocity: fv, lastTime: performance.now() };
+      }
+      this._panVOn = false;
       this._panVelocity = 0;
       this._lastPanTime = 0;
     }
@@ -6741,32 +6837,106 @@ class TradingChart {
   // range is scaled around that anchor). Time axis: bs = bs0·exp(dx·k) —
   // drag RIGHT widens the bars = zoom IN; the bar under the press point
   // stays under the pointer (same anchor algebra as the wheel zoom).
+  // ===== v2.41.1 VELA FREE PAN — the whole chart content is draggable =====
+  // Vertical translate of a pane's price range. dyPx > 0 (pointer moves
+  // down) moves the CONTENT down 1:1 — every price lands dyPx lower — i.e.
+  // the visible range shifts by +dyPx·(price-per-px). Built on the v2.40.0
+  // manual-range mechanism (auto-fit stays off until the axis double-click
+  // / resetView clears it) and INCREMENTAL, so it works from whatever range
+  // is live right now.
+  _vPanShift(tgt, dyPx) {
+    if (!tgt || !tgt.scale || !dyPx) return;
+    const r = tgt.scale._priceRange;
+    if (!r || !isFinite(r.min) || !isFinite(r.max)) return;
+    // Derive the price-per-px from the scale's OWN coordinate mapping
+    // (scaleMargins / volume sub-areas never skew it) — the translate is
+    // then EXACTLY 1:1 with the pointer on every pane. The slope is
+    // constant here because the translate preserves the range span.
+    const d0 = tgt.scale.coordinateToLogical(0, 0);
+    const d1 = tgt.scale.coordinateToLogical(dyPx, 0);
+    const shift = d1 - d0;
+    if (!isFinite(shift) || shift === 0) return;
+    this._setManualRange(tgt.key, r.min - shift, r.max - shift);
+    this.autoScale();
+    this.invalidate();
+  }
+  // v2.41.1 FREE PAN: a short ring of {t, y} pointer samples during any drag;
+  // the release velocity is computed over the LAST ~120ms window — robust to
+  // event coalescing and duplicate handlers (the per-event EMA it replaces
+  // under-reported on the GL engine's dual canvas+window mousemove path).
+  _vTrack(y) {
+    const now = performance.now();
+    if (!this._vPanSamples) this._vPanSamples = [];
+    this._vPanSamples.push({ t: now, y: y });
+    if (this._vPanSamples.length > 24) this._vPanSamples.shift();
+  }
+  _vReleaseVel() {
+    const s = this._vPanSamples || [];
+    this._vPanSamples = null;
+    if (s.length < 2) return 0;
+    const tEnd = s[s.length - 1].t;
+    let i0 = 0;
+    for (let i = s.length - 2; i >= 0; i--) {
+      if (tEnd - s[i].t > 120) { i0 = i + 1; break; }
+    }
+    const a = s[i0], b = s[s.length - 1];
+    if (!a || b.t <= a.t) return 0;
+    const v = (b.y - a.y) / (b.t - a.t);   // px/ms, signed
+    return clamp(v, -this._momentumMaxVelocity, this._momentumMaxVelocity);
+  }
+  // v2.41.1 FREE PAN: vertical inertia — the same decay curve as the
+  // horizontal momentum (_applyMomentum), applied to the range translate.
+  _vApplyMomentum(now) {
+    if (!this._vMomentum) return;
+    const m = this._vMomentum;
+    const dt = Math.min(50, Math.max(0, now - m.lastTime));
+    if (dt <= 0) return;
+    if (!this._lastVTgt || !this._lastVTgt.scale) { this._vMomentum = null; return; }
+    this._vPanShift(this._lastVTgt, m.velocity * dt);
+    if (this._touchInteract) this._touchInteract();
+    const frictionPerFrame = Math.pow(this._momentumFriction, dt / 16.67);
+    m.velocity *= frictionPerFrame;
+    m.lastTime = now;
+    if (Math.abs(m.velocity) < this._momentumThreshold) this._vMomentum = null;
+    this.invalidate();
+  }
+
   _applyAxisDrag(x, y) {
     const d = this._axisDrag;
     if (!d) return;
     if (d.type === 'price') {
+      // v2.41.1 FREE PAN: the price axis now MOVES the candles (translate)
+      // instead of squeezing the range — drag down and the candles follow
+      // down 1:1, drag up and they follow up. Velocity is tracked so a real
+      // flick coasts after release (the "what follows the movement" feel).
       const dy = y - d.startY;
       if (Math.abs(dy) > 2) d.moved = true;
-      const F = Math.exp(-clamp(dy, -600, 600) * 0.0035);
       if (!this._manualScaleFor(d.key)) { this._axisDrag = null; return; }
-      this._setManualRange(d.key,
-        d.anchor + (d.base.min - d.anchor) * F,
-        d.anchor + (d.base.max - d.anchor) * F);
-      this.autoScale();
+      const dMove = y - (d.lastY === undefined ? y : d.lastY);
+      d.lastY = y;
+      this._vPanShift({ key: d.key, scale: this._manualScaleFor(d.key), top: d.top, bottom: d.bottom }, dMove);
+      this._vTrack(y);   // v2.41.1 FREE PAN: release velocity from the sample ring
     } else {
+      // v2.41.1 FREE PAN: the time axis SCROLLS the chart — drag right
+      // pulls the past into view (content follows the pointer), exactly
+      // like dragging the plot horizontally. A flick coasts on release.
       const dx = x - d.startX;
       if (Math.abs(dx) > 2) d.moved = true;
-      const N = this.sim.candles.length;
-      if (N === 0) return;
-      // v2.40.1 CALM ZOOM: 0.004 → 0.0028 per px — the drag was twitchy.
-      const bs = clamp(d.baseBS * Math.exp(clamp(dx, -600, 600) * 0.0028),
-                       this.minBarSpacing, this.maxBarSpacing);
-      this.barSpacing = bs;
-      this.rightOffset = (this.chartRight - d.anchorX) / bs - (N - 1 - d.anchorIdx);
+      const barsMoved = dx / this.barSpacing;
+      this.rightOffset = d.startRO - barsMoved;
       this.constrainRightOffset();
       this.invalidateTimeMarks();
       this.autoScale();
-      this.crosshairIndex = Math.max(0, this.xToIndex(x));
+      const now = performance.now();
+      const dt = now - this._lastPanTime;
+      if (dt > 0 && this._lastPanTime > 0) {
+        const instV = (x - this._lastPanX) / dt;  // px/ms
+        this._panVelocity = this._panVelocity * 0.65 + instV * 0.35;
+        if (this._panVelocity > this._momentumMaxVelocity) this._panVelocity = this._momentumMaxVelocity;
+        if (this._panVelocity < -this._momentumMaxVelocity) this._panVelocity = -this._momentumMaxVelocity;
+      }
+      this._lastPanX = x;
+      this._lastPanTime = now;
     }
   }
 
@@ -7201,6 +7371,7 @@ class TradingChart {
   resetView() {
     this._cancelZoomAnim();   // v2.39.0: a pending zoom glide must not fight the reset
     if (this._manualRanges) this._manualRanges = {};   // v2.40.0: fresh scales
+    this._vMomentum = null; this._lastVTgt = null;     // v2.41.1 FREE PAN: stop vertical inertia
     this._axisDrag = null;
     this.barSpacing = 8;
     this.rightOffset = 4;
@@ -13998,6 +14169,7 @@ class TradingChart {
       if (document.hidden) return;
       // Apply momentum scrolling (inertia) — runs every frame regardless
       this._applyMomentum(now);
+      this._vApplyMomentum(now);   // v2.41.1 FREE PAN: vertical inertia too
       // Continuous conditions: something is genuinely animating right now.
       if (this.toast && now > this.toast.until) {
         this.toast = null;            // expired — one last repaint clears it
