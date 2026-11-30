@@ -1,5 +1,17 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.40.0 — AXIS MOUSE POWER (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.40.1 — CALM ZOOM (chart-webgl.js)
+ *
+ * v2.40.1 — CALM ZOOM (this release):
+ *   • Wheel zoom was TOO FAST (user report): one notch jumped ×1.49 and a
+ *     trackpad flow compounded much more. Re-tuned to the TradingView feel:
+ *     mouse notch ≈ ×1.25, continuous trackpad flow ≈ ×2.0 per second of
+ *     scrolling, pinch (ctrl+wheel) stays responsive.
+ *   • One helper _wheelCoef() picks the coefficient per event source:
+ *     notch 0.0022 · trackpad 0.0010 · pinch 0.0030 — times an optional
+ *     speed multiplier (opts.zoom.speed / setZoomOptions({speed})).
+ *   • Glide softened: timeConstant 60ms → 80ms (~240ms to settle).
+ *   • Time/price-axis DRAG scaled down 0.004 → 0.0028 per px (same feel,
+ *     less twitchy). Fixed in BOTH engines.
  * The complete standalone trading chart library, rendered with real WebGL,
  * hardened with the v2.38.0 PERFORMANCE CORE:
  *   • GPU line-batch engine — chart.addLineSeries() draws THOUSANDS of line
@@ -448,7 +460,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.40.0';
+const VERSION = '2.40.1';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3627,7 +3639,8 @@ class TradingChart {
     const _zo = (opts && opts.zoom) || null;
     this._zoomCfg = {
       animated: !(_zo && _zo.animated === false),
-      timeConstant: (_zo && isFinite(+_zo.timeConstant) ? clamp(+_zo.timeConstant, 10, 300) : 60)
+      timeConstant: (_zo && isFinite(+_zo.timeConstant) ? clamp(+_zo.timeConstant, 10, 300) : 80),
+      speed: (_zo && isFinite(+_zo.speed) ? clamp(+_zo.speed, 0.25, 3) : 1)   // v2.40.1 CALM ZOOM
     };
     this._zoomAnim = { active: false, targetBS: this.barSpacing, toRO: this.rightOffset, anchorIdx: 0, anchorX: 0, lastT: 0 };
     this._zoomRAF = null;
@@ -6697,7 +6710,8 @@ class TradingChart {
       if (Math.abs(dx) > 2) d.moved = true;
       const N = this.sim.candles.length;
       if (N === 0) return;
-      const bs = clamp(d.baseBS * Math.exp(clamp(dx, -600, 600) * 0.004),
+      // v2.40.1 CALM ZOOM: 0.004 → 0.0028 per px — the drag was twitchy.
+      const bs = clamp(d.baseBS * Math.exp(clamp(dx, -600, 600) * 0.0028),
                        this.minBarSpacing, this.maxBarSpacing);
       this.barSpacing = bs;
       this.rightOffset = (this.chartRight - d.anchorX) / bs - (N - 1 - d.anchorIdx);
@@ -6745,7 +6759,8 @@ class TradingChart {
         const _dx = (e.deltaX || 0) * _mf;
         if (Math.abs(_dy) >= Math.abs(_dx)) {
           const _delta = -_dy;
-          const F = Math.exp(-clamp(_delta, -240, 240) * 0.004);
+          // v2.40.1 CALM ZOOM: same source-aware coefficient as the plot wheel.
+          const F = Math.exp(-clamp(_delta, -240, 240) * this._wheelCoef(_dy, e));
           const y0 = Math.min(Math.max(y, tgt.top), tgt.bottom);
           const anchor = tgt.scale.coordinateToLogical(y0 - tgt.top, 0);
           this._setManualRange(tgt.key,
@@ -6773,11 +6788,13 @@ class TradingChart {
       return;
     }
     let delta = -rawDY;   // v2.15.0: wheel up = zoom in (was inverted in v2.14.0)
-    // v2.39.0: the Vela/LuxAlgo curve — factor = exp(-0.004·deltaY). One notch
-    // (~100) ≈ ×1.49 (snappier than the old ×1.22), trackpad pinch-out with
-    // ctrl+wheel gives a continuous exponential glide. Clamped per event so a
-    // huge fling can't jump more than ~×2.6 in one step.
-    const factor = Math.exp(clamp(delta, -240, 240) * 0.004);
+    // v2.40.1 CALM ZOOM: the v2.39.0 curve (exp(0.004·Δy), ×1.49 per notch)
+    // was reported TOO FAST — especially on trackpads, where a continuous
+    // flow of small deltas compounded into the cumulative target far faster
+    // than a mouse wheel. The source-aware coefficient below restores the
+    // TradingView feel: ×1.25 per mouse notch, gentle ×~2/s trackpad flow,
+    // and a still-responsive pinch. See _wheelCoef().
+    const factor = Math.exp(clamp(delta, -240, 240) * this._wheelCoef(rawDY, e));
 
     // ZOOM ANCHOR — keep the candle under the cursor at the same x for the
     // WHOLE animation. Derivation:
@@ -6811,9 +6828,24 @@ class TradingChart {
     this.invalidate();
   }
 
+  // v2.40.1: one coefficient for every wheel source (CALM ZOOM).
+  //   mouse notch   (pixel |Δy| >= 40, or lines/pages deltaMode) → 0.0022/px
+  //                 → factor ≈ ×1.25 per notch — the TradingView feel
+  //   trackpad flow (pixel |Δy| <  40, no ctrl)                  → 0.0010/px
+  //                 → a full second of vigorous scrolling ≈ ×2.0 total
+  //   trackpad pinch (ctrlKey — deltas are small but frequent)   → 0.0030/px
+  // All are scaled by _zoomCfg.speed (opts.zoom.speed / setZoomOptions).
+  _wheelCoef(dy, e) {
+    const sp = this._zoomCfg.speed || 1;
+    if (e && e.ctrlKey) return 0.0030 * sp;                       // pinch gesture
+    const dm = (e && typeof e.deltaMode === 'number') ? e.deltaMode : 0;
+    if (dm !== 0) return 0.0022 * sp;                             // lines/pages = discrete notch
+    return (Math.abs(dy) >= 40) ? 0.0022 * sp : 0.0010 * sp;      // notch vs continuous flow
+  }
+
   // v2.39.0: the smooth-zoom animator. Exponential smoothing toward the
-  // target barSpacing with a fixed time-constant (default 60ms → ~63% of the
-  // remaining distance per 60ms, ≈95% in ~180ms — the Vela-like glide), with
+  // target barSpacing with a fixed time-constant (default 80ms → ~63% of the
+  // remaining distance per 80ms, ≈95% in ~240ms — the Vela-like glide), with
   // the cursor anchor recomputed from the interpolated spacing every frame.
   _zoomStep(now) {
     const z = this._zoomAnim;
@@ -6848,12 +6880,17 @@ class TradingChart {
   }
 
   // v2.39.0: configure the smooth zoom at runtime.
-  //   setZoomOptions({ animated: true|false, timeConstant: 10..300 ms })
+  //   setZoomOptions({ animated, timeConstant: 10..300 ms, speed: 0.25..3 })
+  // v2.40.1: speed multiplies the wheel coefficients (1 = default calm zoom,
+  // 2 = double sensitivity, 0.5 = half). See _wheelCoef().
   setZoomOptions(o) {
     if (!o) return this;
     if (o.animated != null) this._zoomCfg.animated = !!o.animated;
     if (o.timeConstant != null && isFinite(+o.timeConstant)) {
       this._zoomCfg.timeConstant = clamp(+o.timeConstant, 10, 300);
+    }
+    if (o.speed != null && isFinite(+o.speed)) {
+      this._zoomCfg.speed = clamp(+o.speed, 0.25, 3);
     }
     return this;
   }
