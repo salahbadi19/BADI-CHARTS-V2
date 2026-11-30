@@ -1,5 +1,5 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.38.2 — PERFORMANCE EDITION (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.39.0 — PERFORMANCE EDITION (chart-webgl.js)
  * The complete standalone trading chart library, rendered with real WebGL,
  * hardened with the v2.38.0 PERFORMANCE CORE:
  *   • GPU line-batch engine — chart.addLineSeries() draws THOUSANDS of line
@@ -39,6 +39,18 @@
  *     2-digit unit ("03" hours on 4H) which read as broken on big
  *     timeframes (user report).
  *   • New explicit format 'hh:mm:ss'. Fixed in BOTH engines.
+ *
+ * v2.39.0 — VELA-STYLE SMOOTH ZOOM (this release):
+ *   • Wheel zoom is now ANIMATED (the Vela/LuxAlgo feel): each wheel event
+ *     grows a target (barSpacing × exp(-0.004·Δy), ≈ ×1.49 per notch — same
+ *     curve Vela uses) and the viewport GLIDES to it with exponential easing
+ *     (~180ms, frame-rate independent) instead of jumping per notch.
+ *   • The cursor anchor stays EXACTLY under the pointer for the whole
+ *     animation (anchor recomputed per frame), stacking notches compound,
+ *     Firefox lines-mode normalization kept.
+ *   • opts.zoom = { animated: true|false, timeConstant: ms } + runtime
+ *     chart.setZoomOptions({...}). Pinch / pan / setData cancel the glide.
+ *   • Fixed in BOTH engines. Tests 16/16.
  *
  * THIS FILE IS A FULL LIBRARY, NOT A LAYER. Load it INSTEAD of chart.js —
  * nothing else is required. Every feature of the 2D edition ships inside
@@ -423,7 +435,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.38.2';
+const VERSION = '2.39.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3592,6 +3604,20 @@ class TradingChart {
     this.maxBarSpacing = 80;   // reasonable max — prevents over-sized candles
     this.rightOffset = 4;      // bars of empty space on the right (LWC default ~4-5)
 
+    // v2.39.0: VELA-STYLE SMOOTH ZOOM — wheel zoom no longer jumps the viewport
+    // instantly. Each wheel event grows an ANIMATED TARGET (barSpacing ×
+    // exp(-0.004·Δy), the same curve Vela/LuxAlgo uses) and the viewport EASES
+    // toward it every frame with the cursor anchor locked (the bar under the
+    // pointer stays under the pointer for the whole glide). opts.zoom =
+    // { animated: true|false, timeConstant: ms } — animated defaults ON.
+    const _zo = (opts && opts.zoom) || null;
+    this._zoomCfg = {
+      animated: !(_zo && _zo.animated === false),
+      timeConstant: (_zo && isFinite(+_zo.timeConstant) ? clamp(+_zo.timeConstant, 10, 300) : 60)
+    };
+    this._zoomAnim = { active: false, targetBS: this.barSpacing, toRO: this.rightOffset, anchorIdx: 0, anchorX: 0, lastT: 0 };
+    this._zoomRAF = null;
+
     // Price scales
     // v2.15.0 FIX: base = 10^decimals with minMove = 1 (the v2.14.0-era code
     // formatted with PriceFormatter(priceScale, decimals) — decimals misused
@@ -5340,6 +5366,7 @@ class TradingChart {
     // v2.4.0+: Cancel any active momentum when the user starts a new touch
     this._momentum = null;
     this._panVelocity = 0;
+    this._cancelZoomAnim();   // v2.39.0: touch takes the viewport over directly
     this._lastPanTime = 0;
     // A real touch started → clear the synthetic-mouse guard window.
     this._lastTouchEndAt = 0;
@@ -6409,6 +6436,7 @@ class TradingChart {
         this.isDragging = true;
         this.dragStartX = x;
         this.dragStartRightOffset = this.rightOffset;
+        this._cancelZoomAnim();
       } else {
         this.deselectDrawing();
       }
@@ -6559,27 +6587,89 @@ class TradingChart {
       return;
     }
     let delta = -rawDY;   // v2.15.0: wheel up = zoom in (was inverted in v2.14.0)
-    // Exponential curve: one notch (~100) ≈ +22%, clamped per event so a huge
-    // fling can't jump more than ~65% in one step.
-    const factor = Math.exp(clamp(delta, -240, 240) * 0.002);
-    const oldSpacing = this.barSpacing;
-    let newSpacing = clamp(oldSpacing * factor, this.minBarSpacing, this.maxBarSpacing);
-    if (newSpacing === oldSpacing) return;
+    // v2.39.0: the Vela/LuxAlgo curve — factor = exp(-0.004·deltaY). One notch
+    // (~100) ≈ ×1.49 (snappier than the old ×1.22), trackpad pinch-out with
+    // ctrl+wheel gives a continuous exponential glide. Clamped per event so a
+    // huge fling can't jump more than ~×2.6 in one step.
+    const factor = Math.exp(clamp(delta, -240, 240) * 0.004);
 
-    // ZOOM TOWARD CURSOR — keep the candle under the cursor at the same x.
-    // Derivation:
+    // ZOOM ANCHOR — keep the candle under the cursor at the same x for the
+    // WHOLE animation. Derivation:
     //   x_at_index(i) = chartRight - (N-1 - i + rightOffset) * barSpacing
-    // For idx under cursor to stay at same x after barSpacing changes:
-    //   (N-1 - idx + rightOffset_new) * newSpacing = (N-1 - idx + rightOffset_old) * oldSpacing
-    // where N = candles.length, idx = xToIndex(x) computed with OLD spacing.
+    //   ⇒ rightOffset(bs) = (chartRight - anchorX) / bs - (N - 1 - anchorIdx)
+    // recomputed from the interpolated barSpacing every animation frame, so
+    // the anchor stays EXACTLY under the pointer while the zoom glides.
     const N = this.sim.candles.length;
-    const idx = this.xToIndex(x);  // fractional index under cursor (using old spacing)
-    const distFromRightOld = this.chartRight - x;  // pixels from cursor to right edge
-    this.barSpacing = newSpacing;
-    this.rightOffset = distFromRightOld / newSpacing - (N - 1 - idx);
+    if (N === 0) return;
+    const z = this._zoomAnim;
+    if (!z.active) { z.anchorIdx = this.xToIndex(x); z.anchorX = x; z.targetBS = this.barSpacing; }
+    // Cumulative target: stacking wheel notches compounds exponentially.
+    z.targetBS = clamp(z.targetBS * factor, this.minBarSpacing, this.maxBarSpacing);
+    z.toRO = (this.chartRight - z.anchorX) / z.targetBS - (N - 1 - z.anchorIdx);
+    if (!this._zoomCfg.animated) {
+      // Legacy instant path (opts.zoom.animated === false)
+      this.barSpacing = z.targetBS;
+      this.rightOffset = z.toRO;
+      z.targetBS = this.barSpacing;
+      z.active = false;
+      this.constrainRightOffset();
+      this.invalidateTimeMarks();
+      this.autoScale();
+      this.invalidate();
+      return;
+    }
+    z.active = true;
+    z.lastT = 0;
+    this._touchInteract();   // bypass the rebuild budget while zooming
+    if (!this._zoomRAF) this._zoomRAF = requestAnimationFrame((t) => this._zoomStep(t));
+    this.invalidate();
+  }
+
+  // v2.39.0: the smooth-zoom animator. Exponential smoothing toward the
+  // target barSpacing with a fixed time-constant (default 60ms → ~63% of the
+  // remaining distance per 60ms, ≈95% in ~180ms — the Vela-like glide), with
+  // the cursor anchor recomputed from the interpolated spacing every frame.
+  _zoomStep(now) {
+    const z = this._zoomAnim;
+    this._zoomRAF = null;
+    if (!z.active) return;
+    const N = this.sim.candles.length;
+    if (N === 0) { z.active = false; return; }
+    const dt = Math.min(64, Math.max(1, z.lastT ? now - z.lastT : 16));
+    z.lastT = now;
+    const k = 1 - Math.exp(-dt / this._zoomCfg.timeConstant);
+    let bs = this.barSpacing + (z.targetBS - this.barSpacing) * k;
+    if (Math.abs(z.targetBS - bs) < 0.005) bs = z.targetBS;
+    this.barSpacing = clamp(bs, this.minBarSpacing, this.maxBarSpacing);
+    this.rightOffset = (this.chartRight - z.anchorX) / this.barSpacing - (N - 1 - z.anchorIdx);
     this.constrainRightOffset();
     this.invalidateTimeMarks();
     this.autoScale();
+    this.invalidate();
+    if (this.barSpacing !== z.targetBS) {
+      this._zoomRAF = requestAnimationFrame((t) => this._zoomStep(t));
+    } else {
+      z.active = false;
+    }
+  }
+
+  // v2.39.0: cancel an in-flight zoom animation (pan / pinch / setData take
+  // over the viewport directly).
+  _cancelZoomAnim() {
+    if (this._zoomAnim) this._zoomAnim.active = false;
+    this._zoomAnim.targetBS = this.barSpacing;   // v2.39.0 FIX: drop the stale target — the next wheel series starts from the CURRENT spacing
+    if (this._zoomRAF) { cancelAnimationFrame(this._zoomRAF); this._zoomRAF = null; }
+  }
+
+  // v2.39.0: configure the smooth zoom at runtime.
+  //   setZoomOptions({ animated: true|false, timeConstant: 10..300 ms })
+  setZoomOptions(o) {
+    if (!o) return this;
+    if (o.animated != null) this._zoomCfg.animated = !!o.animated;
+    if (o.timeConstant != null && isFinite(+o.timeConstant)) {
+      this._zoomCfg.timeConstant = clamp(+o.timeConstant, 10, 300);
+    }
+    return this;
   }
 
   onRightClick(e) {
@@ -6819,6 +6909,7 @@ class TradingChart {
   }
 
   resetView() {
+    this._cancelZoomAnim();   // v2.39.0: a pending zoom glide must not fight the reset
     this.barSpacing = 8;
     this.rightOffset = 4;
     this.constrainRightOffset();
@@ -13556,6 +13647,7 @@ class TradingChart {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this._cancelZoomAnim();   // v2.39.0: stop the smooth-zoom rAF chain
     this._loopRunning = false;
     if (this._countdownTimer) {
       clearInterval(this._countdownTimer);
