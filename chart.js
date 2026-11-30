@@ -1,5 +1,15 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.41.1 — CRISP ZOOM (2D edition)
+ * BADI-CHARTS-V2 v2.42.0 — VELA SCALE (2D edition)
+ *
+ * v2.42.0 — VELA SCALE: the price-axis drag now matches the LIVE Vela
+ *   platform (behavior verified empirically on vela.luxalgo.com): dragging
+ *   the price axis ZOOMS the pane vertically anchored at the press price —
+ *   drag UP = zoom IN (range shrinks, candles stretch, ticks densify),
+ *   drag DOWN = zoom OUT. ~×1.5 per 120px. Moving the candles 1:1 stays on
+ *   the PLOT drag (v2.41.1 — Vela does exactly the same: plot drag
+ *   translates 1:1, axis drag scales). The axis scale drag stops dead on
+ *   release; the time-axis scroll keeps its momentum. Mirrors
+ *   chart-webgl.js. See its header.
  *
  * v2.41.1 — CRISP ZOOM + VELA FREE PAN: page-zoom / mobile pinch-zoom
  *   re-rasterizes the canvas via a self-re-arming resolution media
@@ -406,7 +416,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.41.1';
+const VERSION = '2.42.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -4713,13 +4723,10 @@ class TradingChart {
       this._axisDrag = null;
       try { this.canvas.style.cursor = ''; } catch (_) {}
       if (ad.moved) {
-        if (ad.type === 'price') {
-          const fv = this._vReleaseVel();   // v2.41.1 FREE PAN: window velocity
-          if (Math.abs(fv) > this._vMomentumFastVelocity) {
-            this._lastVTgt = { key: ad.key, scale: this._manualScaleFor(ad.key), top: ad.top, bottom: ad.bottom };
-            this._vMomentum = { velocity: fv, lastTime: performance.now() };
-          }
-        } else if (Math.abs(this._panVelocity) > this._momentumFastVelocity) {
+        // v2.42.0: the price-axis SCALE drag stops dead on release — a zoom
+        // gesture must not coast (Vela/TradingView stop exactly where the
+        // pointer stops). The time-axis scroll keeps its momentum.
+        if (ad.type !== 'price' && Math.abs(this._panVelocity) > this._momentumFastVelocity) {
           this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
           this._panVelocity = 0;
           this._lastPanTime = 0;
@@ -4801,8 +4808,9 @@ class TradingChart {
     const pane = this._panes.find(p => p.id === key);
     return pane ? pane.scale : null;
   }
-  // Live drag update. Price axis: F = exp(-dy·k) — drag DOWN shrinks the
-  // visible range = zoom IN (candles stretch), drag UP = zoom out; the price
+  // v2.42.0 axis-drag semantics (Vela-exact, verified on the live platform):
+  // price axis F = exp(+dy·k) — drag UP zooms IN (range shrinks, candles
+  // stretch, ticks densify), drag DOWN zooms OUT (range widens); the price
   // under the press point stays under the pointer for the whole drag (the
   // range is scaled around that anchor). Time axis: bs = bs0·exp(dx·k) —
   // drag RIGHT widens the bars = zoom IN; the bar under the press point
@@ -4875,17 +4883,22 @@ class TradingChart {
     const d = this._axisDrag;
     if (!d) return;
     if (d.type === 'price') {
-      // v2.41.1 FREE PAN: the price axis now MOVES the candles (translate)
-      // instead of squeezing the range — drag down and the candles follow
-      // down 1:1, drag up and they follow up. Velocity is tracked so a real
-      // flick coasts after release (the "what follows the movement" feel).
+      // v2.42.0 VELA SCALE — behavior read off the LIVE Vela platform (drag
+      // on the axis, screenshots + tick spacing compared): the drag ZOOMS
+      // the pane vertically, anchored at the press price — drag UP = zoom
+      // IN (range shrinks, candles stretch, ticks densify), drag DOWN =
+      // zoom OUT (range widens). 120px ≈ ×1.5 → the v2.40.0 exp curve with
+      // the sign flipped to Vela's direction. Moving the candles 1:1 stays
+      // on the PLOT drag (v2.41.1 free pan — Vela does exactly the same).
       const dy = y - d.startY;
       if (Math.abs(dy) > 2) d.moved = true;
       if (!this._manualScaleFor(d.key)) { this._axisDrag = null; return; }
-      const dMove = y - (d.lastY === undefined ? y : d.lastY);
-      d.lastY = y;
-      this._vPanShift({ key: d.key, scale: this._manualScaleFor(d.key), top: d.top, bottom: d.bottom }, dMove);
-      this._vTrack(y);   // v2.41.1 FREE PAN: release velocity from the sample ring
+      const F = Math.exp(clamp(dy, -600, 600) * 0.0035);
+      this._setManualRange(d.key,
+        d.anchor + (d.base.min - d.anchor) * F,
+        d.anchor + (d.base.max - d.anchor) * F);
+      this.autoScale();
+      this.invalidate();
     } else {
       // v2.41.1 FREE PAN: the time axis SCROLLS the chart — drag right
       // pulls the past into view (content follows the pointer), exactly
