@@ -1,5 +1,10 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.40.1 — CALM ZOOM (2D edition)
+ * BADI-CHARTS-V2 v2.40.2 — COLORED COUNTDOWN TAG (2D edition)
+ *
+ * v2.40.2 — COLORED COUNTDOWN TAG: the bar-close countdown tag on the price
+ *   axis now inherits the current-price tag color (bull/bear or custom
+ *   priceLineColor) with bright digits; explicit countdown.color keeps the
+ *   neutral card. Mirrors chart-webgl.js. See its header.
  *
  * v2.40.1 — CALM ZOOM: wheel zoom re-tuned to the TradingView feel —
  *   mouse notch ≈ ×1.25 (was ×1.49), continuous trackpad flow ≈ ×2.0/s
@@ -392,7 +397,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.40.1';
+const VERSION = '2.40.2';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -9945,9 +9950,14 @@ class TradingChart {
       const cdMaxY = (this.layout.paneBottom || this.chartBottom) - 19;
       if (cdY > cdMaxY) cdY = clampedY - 20;
       if (cdY >= this.chartTop) {
-        ctx.fillStyle = (this.theme.cardBg || '#1e222d');
+        // v2.40.2 (user request): the countdown tag inherits the CURRENT-PRICE
+        // tag color (bull/bear — or the custom priceLineColor when
+        // priceLineFollowCandle=false). An explicit countdown.color still
+        // wins: it keeps the neutral card with that text color.
+        const cdUser = this._countdown && this._countdown.color;
+        ctx.fillStyle = cdUser ? (this.theme.cardBg || '#1e222d') : color;
         ctx.fillRect(this.chartRight, cdY, stripW, 18);
-        ctx.fillStyle = (this._countdown && this._countdown.color) || this.theme.textDim;
+        ctx.fillStyle = cdUser || this.theme.textBright;
         ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
         ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
         ctx.fillText(cdText, this.W - 6, cdY + 9);

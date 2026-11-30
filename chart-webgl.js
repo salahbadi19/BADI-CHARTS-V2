@@ -1,7 +1,16 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.40.1 — CALM ZOOM (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.40.2 — COLORED COUNTDOWN TAG (chart-webgl.js)
  *
- * v2.40.1 — CALM ZOOM (this release):
+ * v2.40.2 — COLORED COUNTDOWN TAG (this release):
+ *   • The bar-close countdown tag on the price axis (the "00:50" slot under
+ *     the current-price tag) now inherits the CURRENT-PRICE TAG COLOR
+ *     (green when the forming candle is bullish, red when bearish — or the
+ *     custom priceLineColor when priceLineFollowCandle=false), with bright
+ *     digits — exactly like TradingView, and finally VISIBLE (user report:
+ *     the old dim-gray tag blended into the axis).
+ *   • An explicit countdown.color option still wins: it keeps the neutral
+ *     card background with that text color.
+ *   • Fixed in BOTH engines. Tests 12/12.
  *   • Wheel zoom was TOO FAST (user report): one notch jumped ×1.49 and a
  *     trackpad flow compounded much more. Re-tuned to the TradingView feel:
  *     mouse notch ≈ ×1.25, continuous trackpad flow ≈ ×2.0 per second of
@@ -460,7 +469,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.40.1';
+const VERSION = '2.40.2';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -12103,10 +12112,16 @@ class TradingChart {
       const cdMaxY = (this.layout.paneBottom || this.chartBottom) - 19;
       if (cdY > cdMaxY) cdY = clampedY - 20;
       if (cdY >= this.chartTop) {
-        ctx.fillStyle = (this.theme.cardBg || '#1e222d');
+        // v2.40.2 (user request): the countdown tag inherits the CURRENT-PRICE
+        // tag color (bull/bear — or the custom priceLineColor when
+        // priceLineFollowCandle=false) so it is visible at a glance exactly
+        // like TradingView. An explicit countdown.color still wins: it keeps
+        // the neutral card with that text color (per-color readability).
+        const cdUser = this._countdown && this._countdown.color;
+        ctx.fillStyle = cdUser ? (this.theme.cardBg || '#1e222d') : color;
         if (ctx.uiFillRect) ctx.uiFillRect(this.chartRight, cdY, stripW, 18);
         else ctx.fillRect(this.chartRight, cdY, stripW, 18);
-        ctx.fillStyle = (this._countdown && this._countdown.color) || this.theme.textDim;
+        ctx.fillStyle = cdUser || this.theme.textBright;
         ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
         ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
         ctx.fillText(cdText, this.W - 6, cdY + 9);
