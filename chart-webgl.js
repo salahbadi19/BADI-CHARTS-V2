@@ -1,7 +1,17 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.43.0 — H-ONLY PAN (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.44.0 — PRICE-STRIP PAN (chart-webgl.js)
  *
- * v2.43.0 — H-ONLY PAN + ROUNDED TAGS (this release):
+ * v2.44.0 — PRICE-STRIP PAN RESTORED (this release, user: "سحبت على الشريط
+ *   تبع السعر ولم أستطع تحريك الشموع في كل الاتجاهات — لماذا أزلتها؟ قلت
+ *   نريد أن تُفعل عندما أسحب في الشريط السعري"): dragging the PRICE STRIP
+ *   again MOVES the candles 1:1 (up/down translate through _vPanShift +
+ *   release flick coasts vertically) — the v2.42.0 Vela ZOOM on the strip
+ *   is undone. With the plot owning left/right (v2.43.0 kept) and the
+ *   strip owning up/down, the candles move in EVERY direction again.
+ *   Wheel still zooms vertically, double-click still resets to auto-fit,
+ *   the time axis still scrolls, the plot stays horizontal-only.
+ *
+ * v2.43.0 — H-ONLY PAN + ROUNDED TAGS:
  *   • PLOT DRAG IS HORIZONTAL ONLY (user: "السحب في الشارت يكون يمين ويسار
  *     بحرية فقط وليس كل الاتجاهات"): the v2.41.1 vertical pan component is
  *     removed — mouse + one-finger touch drag the plot RIGHT/LEFT freely,
@@ -513,7 +523,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.43.0';
+const VERSION = '2.44.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -6600,11 +6610,12 @@ class TradingChart {
         }
       }
     }
-    // v2.40.0 (TradingView): axis interactions. The price axis is a scale
-    // handle (drag = vertical zoom anchored at the press point, wheel =
-    // vertical zoom, double-click = reset) and the time axis is a zoom
-    // handle (drag = horizontal zoom). The ⊕ chip left of the crosshair
-    // price tag adds an instant alert at that price (same path as A key).
+    // v2.44.0 (TradingView/Vela): axis interactions. The price strip MOVES
+    // the candles 1:1 when dragged (up/down translate + flick coast —
+    // restored per the user), the time axis scrolls on drag, wheel = zoom
+    // (vertical on the price side, horizontal on the time side) and
+    // double-click resets. The ⊕ chip left of the crosshair price tag adds
+    // an instant alert at that price (same path as the A key).
     if (this.activeTool === 'cursor' && !this._overUI(x, y)) {
       if (this._alertPlusRect &&
           x >= this._alertPlusRect.x && x <= this._alertPlusRect.x + this._alertPlusRect.w &&
@@ -6780,10 +6791,17 @@ class TradingChart {
       this._axisDrag = null;
       try { this.canvas.style.cursor = ''; } catch (_) {}
       if (ad.moved) {
-        // v2.42.0: the price-axis SCALE drag stops dead on release — a zoom
-        // gesture must not coast (Vela/TradingView stop exactly where the
-        // pointer stops). The time-axis scroll keeps its momentum.
-        if (ad.type !== 'price' && Math.abs(this._panVelocity) > this._momentumFastVelocity) {
+        // v2.44.0: the price strip MOVES the candles again, so a real flick
+        // COASTS vertically once more (v2.41.1 "what follows the movement"
+        // feel). The time-axis scroll keeps its horizontal momentum; slow
+        // precise drags still stop dead.
+        if (ad.type === 'price') {
+          const fv = this._vReleaseVel();   // v2.44.0: window release velocity
+          if (Math.abs(fv) > this._vMomentumFastVelocity) {
+            this._lastVTgt = { key: ad.key, scale: this._manualScaleFor(ad.key), top: ad.top, bottom: ad.bottom };
+            this._vMomentum = { velocity: fv, lastTime: performance.now() };
+          }
+        } else if (Math.abs(this._panVelocity) > this._momentumFastVelocity) {
           this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
           this._panVelocity = 0;
           this._lastPanTime = 0;
@@ -6934,22 +6952,24 @@ class TradingChart {
     const d = this._axisDrag;
     if (!d) return;
     if (d.type === 'price') {
-      // v2.42.0 VELA SCALE — behavior read off the LIVE Vela platform (drag
-      // on the axis, screenshots + tick spacing compared): the drag ZOOMS
-      // the pane vertically, anchored at the press price — drag UP = zoom
-      // IN (range shrinks, candles stretch, ticks densify), drag DOWN =
-      // zoom OUT (range widens). 120px ≈ ×1.5 → the v2.40.0 exp curve with
-      // the sign flipped to Vela's direction. Moving the candles 1:1 stays
-      // on the PLOT drag (v2.41.1 free pan — Vela does exactly the same).
+      // v2.44.0 PRICE-STRIP PAN RESTORED (user report: 'I dragged the price
+      // strip and the candles would not move — why was it removed? We want
+      // it to work when dragging the price strip'). The v2.42.0 Vela zoom
+      // on the strip is UNDONE: dragging the price axis again TRANSLATES
+      // the candles 1:1 — drag down and the candles follow down, drag up
+      // and they follow up — through the v2.41.1 _vPanShift (exact via the
+      // scale's own coordinateToLogical mapping so scaleMargins / volume
+      // sub-areas never skew it). With the plot owning left/right (v2.43.0)
+      // and the strip owning up/down, the candles move in EVERY direction
+      // again. Vertical zoom stays on the WHEEL, double-click resets to
+      // auto-fit, and a release flick COASTS vertically.
       const dy = y - d.startY;
       if (Math.abs(dy) > 2) d.moved = true;
       if (!this._manualScaleFor(d.key)) { this._axisDrag = null; return; }
-      const F = Math.exp(clamp(dy, -600, 600) * 0.0035);
-      this._setManualRange(d.key,
-        d.anchor + (d.base.min - d.anchor) * F,
-        d.anchor + (d.base.max - d.anchor) * F);
-      this.autoScale();
-      this.invalidate();
+      const dMove = y - (d.lastY === undefined ? y : d.lastY);
+      d.lastY = y;
+      this._vPanShift({ key: d.key, scale: this._manualScaleFor(d.key), top: d.top, bottom: d.bottom }, dMove);
+      this._vTrack(y);   // v2.44.0: release velocity from the sample ring (flick coast)
     } else {
       // v2.41.1 FREE PAN: the time axis SCROLLS the chart — drag right
       // pulls the past into view (content follows the pointer), exactly
