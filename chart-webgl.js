@@ -1,5 +1,27 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.46.0 — GATED FREE PAN: THE STRIP UNLOCKS IT (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.46.1 — CONTEXT MENU CLEANUP + CLICKABLE ⊕ (chart-webgl.js)
+ *
+ * v2.46.1 — NO STRANGE CARDS, A WORKING ⊕ (user: "عند الضغط بالزر الايمن
+ *   تبع الفارة ونمرر الفارة على زر alerts تضهر بطاقة غريبة شبه شفافة
+ *   وفيها ايقونة عداد كبيرة قلنا انزع ذالك الزر انه مزعج ... ايضا واحد
+ *   اخر يرسم اسماء اللوان انزعه ... بخصوص تعيين التنبيه زر زائد ذالك
+ *   انه لا يعمل لانني عندما نضغط الفارة جنب يختفي ولا يمكنني الضغط عليه"):
+ *   • The "Alerts (N)" SUBMENU ITEM IS REMOVED from the right-click menu —
+ *     hovering it no longer flies out a card with gauge/sound rows.
+ *   • COLOR NAMES GONE: the alert + drawing color options are now a compact
+ *     inline grid of round swatches INSIDE the menu itself — no nested
+ *     submenu card, no "#2962FF" hex labels.
+ *   • SUBMENU ROOT CAUSE FIXED: submenus are appended to document.body,
+ *     OUTSIDE the menu element, so they never inherited the --bcm-* theme
+ *     vars and rendered with a TRANSPARENT background and unstyled rows
+ *     (the "semi-transparent card"). They now carry the full menu class
+ *     plus a copy of the live theme vars (user submenus benefit too).
+ *   • ⊕ ADD-ALERT CHIP NOW CLICKABLE: the chip lives on the PLOT side of
+ *     the axis border (chartRight-10), and the hit rect was dropped the
+ *     moment the pointer left the price-axis strip — the chip VANISHED
+ *     before the pointer could reach it. The rect now survives while the
+ *     pointer is inside it, so the chip stays under the cursor and the
+ *     click lands.
  *
  * v2.46.0 — THE FREE DRAG IS EARNED, NOT PRE-ENABLED (user: "لكن ذالك
  *   السحب الحر قلنا نريده ان يفعل عندما نمرر الفارة فوق محور السعر ونسحب
@@ -545,7 +567,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.46.0';
+const VERSION = '2.46.1';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -6013,7 +6035,12 @@ class TradingChart {
     this._alertPlusHover = !!(this._alertPlusRect &&
       x >= this._alertPlusRect.x && x <= this._alertPlusRect.x + this._alertPlusRect.w &&
       y >= this._alertPlusRect.y && y <= this._alertPlusRect.y + this._alertPlusRect.h);
-    if (!this.inPriceAxis(x, y)) this._alertPlusRect = null;
+    // v2.46.1 FIX: the chip sits on the PLOT side of the axis border
+    // (chartRight-10) — the moment the pointer crossed chartRight to reach
+    // it, this line dropped the hit rect and the chip VANISHED before it
+    // could be clicked (user: "عندما نضغط الفارة جنب يختفي ولا يمكنني
+    // الضغط عليه"). The rect now survives while the pointer is INSIDE it.
+    if (!this.inPriceAxis(x, y) && !this._alertPlusHover) this._alertPlusRect = null;
     if (this._paneResize || this._paneSepHoverId != null) {
       try { this.canvas.style.cursor = 'ns-resize'; } catch (_) {}
     } else if (this.settingsCard && this._hitSettingsCard(x, y) &&
@@ -17386,6 +17413,19 @@ const BADI_MENU_CSS = `
 }
 .badi-ctx-menu .bcm-arrow { width: 12px; height: 12px; flex: 0 0 12px; color: var(--bcm-dim); margin-left: 4px; }
 .badi-ctx-menu.bcm-rtl .bcm-arrow svg { transform: scaleX(-1); }
+/* v2.46.1: inline color swatch grid (alert + drawing colors) */
+.badi-ctx-menu .bcm-swatch-grid {
+  display: flex; flex-wrap: wrap; gap: 7px; padding: 3px 10px 8px;
+}
+.badi-ctx-menu .bcm-swatch-btn {
+  width: 20px; height: 20px; border-radius: 50%; cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.28);
+  border: 2px solid transparent;
+  transition: transform .1s ease, border-color .1s ease;
+}
+.badi-ctx-menu .bcm-swatch-btn:hover {
+  transform: scale(1.2); border-color: var(--bcm-fg-strong, #f0f3fa);
+}
 @media (prefers-reduced-motion: reduce) {
   .badi-ctx-menu { transition: none; }
 }
@@ -17494,6 +17534,10 @@ class BadiContextMenu {
     if (!this.isOpen || !this.el) return;
     this.isOpen = false;
     this.el.classList.remove('bcm-open');
+    // v2.46.1 FIX: submenus are separate body-level elements — close()
+    // never removed them, leaving ghost cards in the DOM after Escape /
+    // outside-click / destroy (they piled up on every engine switch).
+    this._closeSubmenus(-1);
     document.removeEventListener('mousedown', this._onDocDown, true);
     document.removeEventListener('keydown', this._onDocKey, true);
     window.removeEventListener('wheel', this._onWheel);
@@ -17546,6 +17590,36 @@ class BadiContextMenu {
         const sep = document.createElement('div');
         sep.className = 'bcm-sep';
         host.appendChild(sep);
+        continue;
+      }
+      // v2.46.1: inline color swatch grid — compact round dots inside THIS
+      // menu, no nested card, no hex names. action(color) fires per dot.
+      // NOTE: checked BEFORE the plain `it.title` branch — a swatchGrid
+      // item may carry its own small title, and the title branch would
+      // swallow the item (continue) without ever rendering the grid.
+      if (it.swatchGrid && it.swatchGrid.length) {
+        if (it.title) {
+          const tt = document.createElement('div');
+          tt.className = 'bcm-title';
+          tt.textContent = it.title;
+          host.appendChild(tt);
+        }
+        const grid = document.createElement('div');
+        grid.className = 'bcm-swatch-grid';
+        for (const c of it.swatchGrid) {
+          const b = document.createElement('span');
+          b.className = 'bcm-swatch-btn';
+          b.style.background = c;
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.close();
+            try { if (typeof it.action === 'function') it.action(c); } catch (err) {
+              if (BADI_DEBUG) console.error('[BadiCharts] swatch error', err);
+            }
+          });
+          grid.appendChild(b);
+        }
+        host.appendChild(grid);
         continue;
       }
       if (it.title) {
@@ -17633,10 +17707,25 @@ class BadiContextMenu {
     this._closeSubmenus(depth);
     const host = this.el;
     const sub = document.createElement('div');
-    sub.className = 'bcm-sub';
+    // v2.46.1 FIX (user: "تضهر بطاقة غريبة شبه شفافة"): the submenu is
+    // appended to document.body — OUTSIDE this.el — so (a) the
+    // `.badi-ctx-menu .bcm-item` rules never matched its rows and (b) it
+    // never inherited the --bcm-* theme vars (they are set on this.el
+    // only): it rendered with a TRANSPARENT background and unstyled
+    // items. It now carries the full menu class + a copy of the live
+    // theme vars.
+    sub.className = 'badi-ctx-menu bcm-sub bcm-open';
     sub.style.position = 'fixed';
     sub.style.zIndex = '2147483001';
-    sub.style.cssText += ';background:var(--bcm-bg);border:1px solid var(--bcm-border);border-radius:10px;padding:6px;box-shadow:0 12px 40px rgba(0,0,0,.38);min-width:180px;max-height:60vh;overflow-y:auto;';
+    sub.style.cssText += ';background:var(--bcm-bg,#131722);border:1px solid var(--bcm-border,#2a2e39);border-radius:10px;padding:6px;box-shadow:0 12px 40px rgba(0,0,0,.38);min-width:180px;max-height:60vh;overflow-y:auto;';
+    try {
+      const cs = getComputedStyle(this.el);
+      ['--bcm-bg', '--bcm-fg', '--bcm-fg-strong', '--bcm-border', '--bcm-hover',
+       '--bcm-dim', '--bcm-accent', '--bcm-danger', '--bcm-danger-bg'].forEach(k => {
+        const v = cs.getPropertyValue(k);
+        if (v) sub.style.setProperty(k, v);
+      });
+    } catch (_) {}
     const r = anchorRow.getBoundingClientRect();
     const lang = this._lang();
     let left = (lang === 'ar') ? (r.left - 190) : (r.right + 2);
@@ -17646,6 +17735,11 @@ class BadiContextMenu {
     sub.style.top = Math.min(r.top, window.innerHeight - 60) + 'px';
     this._renderList(sub, items, ctx, depth + 1);
     document.body.appendChild(sub);
+    // v2.46.1 FIX: _badiDepth was NEVER assigned — _closeSubmenus() tested
+    // `undefined > depth` (always false) so no submenu was ever removed
+    // and the tracking array dropped them while the ELEMENTS stayed in the
+    // DOM forever (the "strange card that never goes away").
+    sub._badiDepth = depth + 1;
     this._subMenus.push(sub);
     // clicks inside the submenu activate through the normal item pipeline
     sub.addEventListener('click', (e) => e.stopPropagation());
@@ -17718,13 +17812,12 @@ class BadiContextMenu {
         action: () => this.chart._openAlertEditor(a)
       }
     ];
-    // color palette submenu
+    // v2.46.1: INLINE swatch grid — no nested submenu card, no hex names
+    // (user: "ايضا واحد اخر يرسم اسماء اللوان انزعه").
     items.push({
-      id: 'alert-color', icon: 'swatch', label: badiT(this.chart, 'color'),
-      submenu: this.alerts.palette.map((c, i) => ({
-        id: 'alert-c' + i, swatch: c, label: c.toUpperCase(),
-        action: () => { T.setColor(a.id, c); this.chart.showToast(badiT(this.chart, 'alertUpdated')); }
-      }))
+      id: 'alert-color', title: badiT(this.chart, 'color'),
+      swatchGrid: this.alerts.palette.slice(),
+      action: (c) => { T.setColor(a.id, c); this.chart.showToast(badiT(this.chart, 'alertUpdated')); }
     });
     items.push({ separator: true });
     items.push({
@@ -17745,13 +17838,11 @@ class BadiContextMenu {
     const d = ctx.target.drawing;
     const chart = this.chart;
     const items = [];
-    // color palette
+    // v2.46.1: INLINE swatch grid — names + nested card removed
     items.push({
-      id: 'dw-color', icon: 'swatch', label: badiT(chart, 'color'),
-      submenu: (this.alerts.palette).map((c, i) => ({
-        id: 'dw-c' + i, swatch: c, label: c.toUpperCase(),
-        action: () => { try { d.color = c; chart.deselectDrawing ? 0 : 0; chart.invalidate(); } catch (_) {} }
-      }))
+      id: 'dw-color', title: badiT(chart, 'color'),
+      swatchGrid: this.alerts.palette.slice(),
+      action: (c) => { try { d.color = c; chart.invalidate(); } catch (_) {} }
     });
     items.push({
       id: 'dw-dup', icon: 'layers', label: badiT(chart, 'duplicateDrawing'),
@@ -17803,39 +17894,11 @@ class BadiContextMenu {
         chart.showToast(badiT(chart, 'alertCreated')(priceStr));
       }
     });
-    // 2. Alerts submenu — live list + bulk ops + sound toggle.
-    const list = T.alerts.slice(-6).reverse();   // newest 6
-    const sub = [];
-    if (list.length === 0) {
-      sub.push({ id: 'no-alerts', label: badiT(chart, 'noAlerts'), disabled: true });
-    } else {
-      for (const a of list) {
-        sub.push({
-          id: 'al-' + a.id, swatch: a.color,
-          label: this._fmtP(a.price) + (a.label ? ' · ' + a.label : ''),
-          checked: a.enabled,
-          action: () => {
-            T.setEnabled(a.id, !a.enabled);
-            chart.showToast(badiT(chart, a.enabled ? 'alertDisabled' : 'alertEnabled'));
-          }
-        });
-      }
-      sub.push({ separator: true });
-      sub.push({ id: 'al-en-all', icon: 'check', label: badiT(chart, 'enableAll'), action: () => T.setAllEnabled(true) });
-      sub.push({ id: 'al-dis-all', icon: 'bell', label: badiT(chart, 'disableAll'), action: () => T.setAllEnabled(false) });
-    }
-    sub.push({
-      id: 'al-sound', icon: 'gauge',
-      label: badiT(chart, 'sound') + ': ' + (T.soundOn ? 'ON' : 'OFF'),
-      action: () => {
-        T.setSoundOn(!T.soundOn);
-        chart.showToast(badiT(chart, T.soundOn ? 'soundOn' : 'soundOff'));
-      }
-    });
-    items.push({
-      id: 'alerts-sub', icon: 'bell', label: badiT(chart, 'alertsN')(T.alerts.length),
-      submenu: sub
-    });
+    // v2.46.1: the "Alerts (N)" submenu item is REMOVED (user: "نمرر
+    // الفارة على زر alerts تضهر بطاقة غريبة شبه شفافة وفيها ايقونة عداد
+    // كبيرة قلنا انزع ذالك الزر انه مزعج"). Alert management lives on
+    // the alert LINE's own right-click (enable / edit price / color /
+    // delete); the one-click "add alert" row above stays as the creator.
     items.push({ separator: true });
     // 3. Copy price.
     items.push({

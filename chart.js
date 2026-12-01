@@ -1,5 +1,14 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.46.0 — GATED FREE PAN: THE STRIP UNLOCKS IT (2D edition)
+ * BADI-CHARTS-V2 v2.46.1 — CONTEXT MENU CLEANUP + CLICKABLE ⊕ (2D edition)
+ *
+ * v2.46.1 — lockstep release with chart-webgl.js (user: "عند الضغط بالزر
+ *   الايمن تبع الفارة ونمرر الفارة على زر alerts تضهر بطاقة غريبة شبه
+ *   شفافة ..."): the right-click menu cleanup ("Alerts (N)" submenu item
+ *   removed, color options = inline swatch grids without hex names,
+ *   transparent-submenu fix) and the ⊕ add-alert chip click-fix are all
+ *   WebGL-edition features — the 2D edition has no context menu and no
+ *   alerts engine, so its behavior is UNCHANGED; only the version number
+ *   moves to stay in lockstep with the WebGL edition.
  *
  * v2.46.0 — THE FREE DRAG IS EARNED, NOT PRE-ENABLED (user: "لكن ذالك
  *   السحب الحر قلنا نريده ان يفعل عندما نمرر الفارة فوق محور السعر ونسحب
@@ -445,7 +454,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.46.0';
+const VERSION = '2.46.1';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
