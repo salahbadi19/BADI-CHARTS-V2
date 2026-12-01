@@ -1,451 +1,92 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.48.0 — ZOOM REFINED: EVERY ZOOM GLIDES (2D edition)
+ * BADI-CHARTS-V2 v2.49.0 — chart.js (Canvas-2D edition)
+ * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات (نسخة Canvas 2D).
+ * Professional candlestick charting library — single file, zero dependencies.
  *
- * v2.48.0 — lockstep with chart-webgl.js (user: "نريد ان نجرب تعديلات على
- *   الزوم اضنه يحتاج الى تحسينات"): wheel on the price axis / a pane strip
- *   now GLIDES the range (was an instant snap) through _vZoomStep — the
- *   vertical mirror of _zoomStep: the span interpolates with the same
- *   timeConstant and min/max are rebuilt from the anchor price + its pixel
- *   fraction, so the price under the cursor never moves during the glide;
- *   the +/− buttons, the +/− keys and zoomAtCenter() ride the same
- *   horizontal glide as the wheel (anchored at the chart center); the strip
- *   drag, the vertical pan/coast and the dbl-click auto-fit cancel an
- *   in-flight glide; opts.zoom.animated:false keeps the instant paths.
+ * v2.49.0: قذفة سريعة في أي مكان بالشارت = انزلاق بالقصور الذاتي حسب سرعة
+ *   الفارة (سحب عادي = توقف فوري) + هذا الدليل المختصر مكان سجل الإصدارات
+ *   الكبير القديم (flick coast from anywhere, speed-following glide).
  *
- * v2.47.0 — lockstep with chart-webgl.js (user: "العداد نلاحض ان الرقم لي
- *   داخله منحاز للجهة اليمنى لماذا لا تضعه في المنتصف وايضا محور الفارة
- *   الذي يتبع سهم الفارة عندما يصل الى العاد يحدث تداخل يصبح الارقام فوق
- *   بعضها ولا نريد ان يحدث هذا"): the bar-close countdown tag digits are
- *   now CENTERED inside the strip slot (was right-aligned at W-6, hugging
- *   the right edge of the card); the crosshair price tag no longer prints
- *   through the countdown tag (it HIDES while the crosshair tag physically
- *   covers it, 18px cards, center distance < 19px — the same cover-only
- *   rule the price tag has had since v2.23.0); and the crosshair covering
- *   the PRICE tag no longer hides the countdown card with it (only the
- *   covered tag yields — TradingView keeps the countdown visible).
+ * التشغيل السريع / QUICK START
+ * ---------------------------------------------------------------------------
+ *   <canvas id="chart"></canvas>
+ *   <script src="chart.js"></script>
+ *   <script>
+ *     const chart = new BadiCharts(document.getElementById('chart'), {
+ *       symbol:    { label: 'BTCUSDT', priceScale: 100, decimals: 2 },
+ *       timeframe: { label: '1H', ms: 3600000 },
+ *       countdown: { enabled: true, format: 'auto' }        // اختياري
+ *     });
+ *     chart.start();
+ *   </script>
  *
- * v2.46.1 — lockstep release with chart-webgl.js (user: "عند الضغط بالزر
- *   الايمن تبع الفارة ونمرر الفارة على زر alerts تضهر بطاقة غريبة شبه
- *   شفافة ..."): the right-click menu cleanup ("Alerts (N)" submenu item
- *   removed, color options = inline swatch grids without hex names,
- *   transparent-submenu fix) and the ⊕ add-alert chip click-fix are all
- *   WebGL-edition features — the 2D edition has no context menu and no
- *   alerts engine, so its behavior is UNCHANGED; only the version number
- *   moves to stay in lockstep with the WebGL edition.
+ * ١) إرسال الشموع / SENDING CANDLES — أهم الدوال
+ * ---------------------------------------------------------------------------
+ *   الشمعة الواحدة: { time, open, high, low, close, volume }
+ *     time بالثواني (Unix seconds) ويجب أن تكون الأزمنة متصاعدة.
  *
- * v2.46.0 — THE FREE DRAG IS EARNED, NOT PRE-ENABLED (user: "لكن ذالك
- *   السحب الحر قلنا نريده ان يفعل عندما نمرر الفارة فوق محور السعر ونسحب
- *   الى الاعلى او الاسفل لكي يفعل وليس يكون مفعل مسبقا"):
- *   • The plot drag is HORIZONTAL-ONLY from load again (v2.43.0 rule).
- *   • Hovering the PRICE AXIS and dragging up/down keeps ZOOMING the strip
- *     (v2.45.0) and that gesture ACTIVATES the free drag: from then on the
- *     plot drag moves the candles in EVERY direction (2D pan + flick
- *     coast; one-finger touch too).
- *   • Re-locked by the price-axis dbl-click (auto-fit) and every full
- *     resetView() — live update() ticks never touch the lock.
- *   • Mirrors chart-webgl.js v2.46.0 — see its header for the full history.
+ *   chart.setData(candles)  إرسال التاريخ كاملاً دفعة واحدة (يستبدل كل شيء)
+ *   chart.update(candle)    التحديث اللحظي: وقت أحدث = شمعة جديدة، نفس
+ *                           الوقت = استبدال الشمعة الأخيرة، أقدم = يُتجاهل
+ *   chart.append(candles)   دفعة تحديثات في نداء واحد
+ *   chart.length            عدد الشموع الحالية
  *
- * v2.45.0 — SCALE ON THE STRIP, FREEDOM IN THE PLOT: strip drag = vertical
- *   zoom (kept), plot drag = free 2D pan — but the freedom was PRE-ENABLED
- *   from load; v2.46.0 gates it behind the price-axis drag. Wheel: plot =
- *   horizontal zoom, strip = vertical zoom. Time-axis drag = scroll.
- *   Double-click strip = auto-fit reset.
+ *   تنقّيح تلقائي عند الإدخال: القيم غير الرقمية تُرفض، open=0 تُصلح،
+ *   volume السالب يُقص إلى صفر، والذاكرة محدودة بـ 50,000 شمعة.
  *
- * v2.44.0 — PRICE-STRIP PAN: dragging the price strip translated the
- *   candles 1:1 with a release coast (superseded — the user re-read the
- *   reference platform: the strip ZOOMS, the plot moves).
+ * ٢) كيف تُرسَم الشموع / HOW CANDLES ARE DRAWN
+ * ---------------------------------------------------------------------------
+ *   مسار الرسم الداخلي (يعمل تلقائياً بعد كل setData / update):
+ *     الشموع ← النافذة المرئية (barSpacing × العرض) ← نطاق السعر autoScale()
+ *     ← تمريرة واحدة: الخلفية ← الشبكة ← الفوليوم ← أجسام الشموع وذيولها
+ *       (صاعد/هابط بألوان الثيم) ← المؤشرات ← الرسومات اليدوية ← التقاطع.
+ *   الرسم بدقة بكسل (HiDPI، تجميع Path2D) وكل مقصوص داخل منطقة الشارت.
  *
- * v2.43.0 — H-ONLY PAN + ROUNDED TAGS: the plot drag is horizontal only
- *   (mouse + touch — no vertical pan, no vertical flick); vertical belongs
- *   to the price axis (drag = Vela vertical zoom, dbl-click = reset, both
- *   kept). The current-price + countdown axis tag cards now render with
- *   rounded corners (r=4) instead of sharp edges. Mirrors chart-webgl.js.
- *   See its header.
+ *   دوال الإحداثيات للاستخدام من عندك:
+ *     chart.priceToY(price)   chart.yToPrice(y)   chart.indexToX(i)
+ *   أنواع شارت متعددة: chart.setChartType('candles' | 'heikin_ashi' |
+ *     'hollow_candles' | 'bars' | 'line' | 'area' | 'step_line' …)
  *
- * v2.42.0 — VELA SCALE: the price-axis drag now matches the LIVE Vela
- *   platform (behavior verified empirically on vela.luxalgo.com): dragging
- *   the price axis ZOOMS the pane vertically anchored at the press price —
- *   drag UP = zoom IN (range shrinks, candles stretch, ticks densify),
- *   drag DOWN = zoom OUT. ~×1.5 per 120px. Moving the candles 1:1 stays on
- *   the PLOT drag (v2.41.1 — Vela does exactly the same: plot drag
- *   translates 1:1, axis drag scales). The axis scale drag stops dead on
- *   release; the time-axis scroll keeps its momentum. Mirrors
- *   chart-webgl.js. See its header.
+ * ٣) كيف تُرسَم المؤشرات / HOW INDICATORS ARE DRAWN
+ * ---------------------------------------------------------------------------
+ *   كل مؤشر = تعريف تسجّله أنت، والشارت يعيد حسابه من الشموع التي أرسلتها:
  *
- * v2.41.1 — CRISP ZOOM + VELA FREE PAN: page-zoom / mobile pinch-zoom
- *   re-rasterizes the canvas via a self-re-arming resolution media
- *   query (the old bitmap stayed at the previous dpr and blurred).
- *   VELA FREE PAN: the chart content is fully draggable — plot drag
- *   pans BOTH axes (2D), price-axis drag moves the candles up/down
- *   1:1 (zoom stays on the wheel), time-axis drag scrolls the chart,
- *   and a real flick coasts with momentum; one-finger touch pans
- *   both axes. Mirrors chart-webgl.js. See its header.
+ *     chart.addIndicator({
+ *       id: 'sma20', label: 'SMA 20', type: 'overlay',
+ *       settings: { period: 20, color: '#2962ff' },
+ *       calculate: (candles, settings) => { return values; },
+ *       render: (ctx, values, h, settings) => { ...draw here... }
+ *     });
  *
- * v2.40.2 — COLORED COUNTDOWN TAG: the bar-close countdown tag on the price
- *   axis now inherits the current-price tag color (bull/bear or custom
- *   priceLineColor) with bright digits; explicit countdown.color keeps the
- *   neutral card. Mirrors chart-webgl.js. See its header.
+ *   type: 'overlay' فوق الشموع | 'pane' نافذة سفلية مستقلة | 'volume' منطقة
+ *   الفوليوم.  calculate تُعاد تلقائياً مع كل بيانات/تكبير جديد (متزامنة،
+ *   ليست async) وتعيد مصفوفة بنفس طول الشموع (null للقيم غير الجاهزة).
+ *   داخل render استعمل مساعدات h:
+ *     h.indexToX(i)            موضع الشمعة i على المحور الأفقي
+ *     h.priceToY(p)            سعر إلى بكسل داخل نافذة المؤشر
+ *     h.firstIdx / h.lastIdx   أول وآخر شمعة مرئية — ارسم ما بينهما فقط
+ *   chart.registerIndicator(def) مرة واحدة ثم chart.addIndicator('sma20')
+ *   بالمعرّف.  رياضيات جاهزة داخل calculate خاصتك:
+ *     Indicators.sma(values, p) · .ema · .rsi · .macd · .bollinger · .volumeProfile
  *
- * v2.40.1 — CALM ZOOM: wheel zoom re-tuned to the TradingView feel —
- *   mouse notch ≈ ×1.25 (was ×1.49), continuous trackpad flow ≈ ×2.0/s
- *   (was far more), pinch stays responsive; source-aware _wheelCoef(),
- *   glide timeConstant 60→80ms, axis drag 0.004→0.0028/px,
- *   opts.zoom.speed multiplier. Mirrors chart-webgl.js. See its header.
+ * ٤) أهم الدوال / KEY FUNCTIONS
+ * ---------------------------------------------------------------------------
+ *   البيانات    setData · update · append · length
+ *   العرض       resetView() · zoomAtCenter(factor) · autoScale()
+ *   المؤشرات    addIndicator · registerIndicator · removeIndicator(id) ·
+ *               setIndicatorVisible(id, visible) · getIndicatorDef(id)
+ *   المظهر      setTheme(overrides) · setChartType(id) · setMarkers(list) ·
+ *               clearMarkers() · setCountdown(opts)
+ *   الأدوات     setTool('trend' | 'fib' | …) · addDrawingTool(def) —
+ *               ١٤ أداة رسم مدمجة (خطوط، قناة، فيبوناتشي، نص، فرشاة …)
+ *   دورة الحياة start() · destroy()
  *
- * v2.40.0 — AXIS MOUSE POWER: the price axis is a live scale handle (drag =
- *   vertical scale anchored at the cursor, wheel = vertical zoom, double-
- *   click = reset to auto-fit) and the time axis is a zoom handle (drag =
- *   horizontal zoom, double-click = reset). The bar-close countdown now also
- *   renders as a second full-slot axis tag under the current-price tag.
- *   Same contract as the WebGL edition (minus the ⊕ alert chip — the 2D
- *   edition has no alerts engine).
- *
- * A lightweight, dependency-free candlestick charting library built entirely
- * with the HTML5 Canvas API. Inspired by TradingView Lightweight Charts.
- *
- * Key features:
- *   - 100% pure JavaScript — no HTML/CSS for UI, no dependencies
- *   - Pixel-perfect rendering (HiDPI-aware, LWC-compatible algorithms)
- *   - User-provided data only (no fake/mock data)
- *   - 14 drawing tools (trend, channel, band, arrow, fib, polygon, text, ...)
- *   - 10 indicators (MA, EMA, Bollinger, RSI, MACD, Volume Profile, ...)
- *   - Responsive (desktop + mobile with touch/pinch support)
- *   - Crosshair, current price line, OHLC legend
- *   - Clipping for all chart areas (no overflow)
- *
- * v2.18.3 — PERF: Path2D batching (the "WebGL-like" Canvas 2D optimization).
- *   Instead of calling ctx.fillRect() per candle per rect (~1000 fillRect
- *   calls for 500 candles) and ctx.stroke() per grid line (~30 strokes),
- *   we build ALL rects/lines into Path2D objects in JS, then fill/stroke
- *   each ONCE. The browser rasterizes each batch in a single GPU pass.
- *   This is the Canvas-2D equivalent of WebGL's instanced rendering — same
- *   batching benefit, zero rewrite cost.
- *     drawCandles: ~1000 fillRect → 2 fill(path) calls (bull + bear)
- *     drawGrid:    ~30 stroke     → 2 stroke(path) calls (H + V)
- *   Combined with v2.18.2's priceToY precompute (y = A - B*p) and early-
- *   return guards, a bare-candle chart now does the absolute minimum number
- *   of canvas API calls per frame. No API change; pixel output identical.
- *
- * v2.18.2 — PERF: three hot-path optimizations for the "just candles" case.
- *   The library was reported heavy during pan/zoom even with NO indicators.
- *   Root cause: the render pipeline ran several passes unconditionally, and
- *   drawCandles called this.priceToY(p) — a chain of 5 function calls — FOUR
- *   times per candle (open, high, low, close), i.e. ~2000 function calls per
- *   frame for 500 visible candles. Fixes:
- *   1. drawCandles: precompute the price→Y transform as y = A - B*p (two
- *      arithmetic ops instead of 5 function calls). 2000 calls → 2000 ops.
- *   2. drawCandles: two-pass batched fillStyle (bull pass + bear pass) — sets
- *      fillStyle ONCE per color instead of per-candle (~498 fewer state
- *      changes per frame).
- *   3. drawIndicators: early-return when no overlay indicators are active
- *      (skips helpers allocation + ctx save/clip/restore on every frame).
- *   4. drawDrawings: early-return when no drawings exist (skips the large
- *      drawOne closure allocation on every frame).
- *   Net effect on a bare-candle chart: the render pipeline now does the
- *   minimum work possible — background, grid, candles, axes, crosshair —
- *   with no wasted allocations or function calls. No API change.
- *
- * v2.18.1 — perf: guarded bitmap resize in _safeRenderIndicator's rebuild
- *   branch. `entry.canvas.width = pxW` (even when pxW is UNCHANGED) clears the
- *   bitmap AND forces the browser to allocate a fresh backing store on every
- *   rebuild. During pan/zoom the indicator's STAMP changes every frame
- *   (barSpacing moves) but the region SIZE rarely does — so the old code
- *   reallocated the bitmap 60×/sec for nothing. The guarded form
- *   `if (entry.canvas.width !== pxW) entry.canvas.width = pxW;` skips the
- *   reallocation; the existing clearRect() below already wipes stale pixels,
- *   so the visual result is identical but pan/zoom is lighter. No API change.
- *
- * v2.18.0 — helpers.drawOnMain(fn): pane indicators can draw on the MAIN
- *   candle chart (the price area), using priceToY / indexToX of the candle
- *   chart, NOT clipped to the pane. A pane indicator's render() received
- *   ONLY pane-scale helpers (helpers.paneToY maps into the pane's own 0-100
- *   window) and its ctx was clipped to the pane rect — so a horizontal price
- *   level drawn from inside an RSI render() was erased by the pane clip.
- *   Now an indicator calls h.drawOnMain(function (mctx, mh) { ... }) and the
- *   callback is replayed every frame against the LIVE main-chart ctx clipped
- *   to the price area. Useful for projecting a price level, candle marker, or
- *   touch-index vertical line onto the candle chart from inside a pane.
- *   Callbacks are cached per indicator state (state._mainDraws) and replayed
- *   on cache-HIT frames too. Sandboxed: a throw is swallowed.
- *   RSI (pane) + Bollinger Bands (overlay) run together in ONE chart.
- *
- * v2.17.1 — UNLIMITED bottom indicators (the "draw as many as you want" release):
- *   - NO CAP: the hard limit of 6 pane windows is GONE. Every visible pane-type
- *     indicator (RSI, MACD, Stoch, ...) gets its OWN window — add 7, 12 or 20
- *     bottom indicators and ALL of them render. The old cap silently dropped
- *     panes 7+ (active in the API but drawn NOWHERE, which looked like
- *     "one bottom indicator kills another").
- *   - ADAPTIVE pane heights: the 60px comfort floor holds while N × 60 fits
- *     the pane budget; beyond that it yields down to a 16px absolute floor so
- *     every pane keeps a real window and the price area keeps its guaranteed
- *     minimum. A last-resort squeeze (8px floor) makes NaN coordinates
- *     impossible on any canvas, however small.
- *   - AREA-based rebuild budget: the fixed 2-rebuilds-per-frame budget dates
- *     from the v2.12 era when indicator bitmaps were full-screen sized. Since
- *     v2.16 bitmaps are region-sized (a pane bitmap is ~10× smaller than the
- *     screen), so the count budget made panes appear only 2-per-frame. The
- *     budget now measures bitmap AREA (~2 full-screen areas per frame): a
- *     dozen pane indicators rebuild in ONE frame, heavy overlay bursts are
- *     still throttled.
- *   - Pane labels are skipped on panes shorter than 22px (the label card
- *     would bleed into the pane below).
- *
- * v2.17.0 — helpers context fix:
- *   - helpers.drawLine / drawGradientArea / paneToY now map values through
- *     the CURRENT context's scale — re-pointed per pane during drawPane() —
- *     fixing pane/volume indicators that used the helpers and drew through
- *     the wrong (first) pane's scale.
- *
- * v2.16.0 — Rendering quality + memory + robustness release (23 audit items).
- *   Highlights:
- *   - PIXEL-SNAP consistency: every horizontal/vertical 1px line now snaps to
- *     the BITMAP grid (snapToH/snapToV), not to a CSS pixel + 0.5 offset that
- *     only lands on a true bitmap pixel when dpr is an integer. On 1.25/1.5
- *     DPR (Windows/HiDPI laptops) grid lines, current-price line, separators
- *     and crosshair are now crisp, not "half-transparent shaky".
- *   - TIME-AXIS label width is measured with ctx.measureText instead of
- *     `label.length * 6 + 8` (which broke on bold fonts / wide glyphs / future
- *     Arabic labels). Collision detection actually works now.
- *   - CROSSHAIR on touch: a touch-sized crosshair (and OHLC readout) is now
- *     shown on mobile — the blanket `if (_isMobile) return` was a fully
- *     disabled feature, not a missing one. The time label is clamped to stay
- *     inside the canvas (left/right edges no longer clip outside).
- *   - INDICATOR line downsampling: at extreme zoom-out (>600 visible bars),
- *     collinear interior segments are collapsed via a light Ramer-Douglas-
- *     Peucker pass — no more thousands of overlapping sub-pixel lineTo calls
- *     producing random shimmer. The line endpoints always remain exact.
- *   - GRADIENT AREA: the fill closes back to the FIRST index that actually had
- *     a value, not to `firstIdx` (which could be `null` for the first N
- *     warm-up bars → the gradient extended under no-data area).
- *   - INDICATOR OFFSCREEN MEMORY: each indicator's offscreen canvas is sized
- *     to its actual pane region (overlay → price area, pane → that pane's
- *     rect), NOT the full W×H×DPR of the screen. On a 4K monitor with 8
- *     indicators the previous ~250MB of GPU memory drops to ~10-20MB.
- *   - STAMP split: `_dataVersion` used to bump on every tick → in the LIVE
- *     scenario (the main use case) every indicator rebuilt its bitmap every
- *     frame, so the v2.11 cache was useless. Now `_contentVersion` only bumps
- *     when data ACTUALLY changes (append or replace), while the stamp's
- *     last-candle OHLC field still catches an in-place update of the forming
- *     candle. Hovering with a stable last tick is now a true drawImage blit.
- *   - RESIZE pinning no longer freezes CSS-styled canvases: when the canvas
- *     has a computed CSS width (e.g. `width:100%`), the resize() function
- *     does NOT pin canvas.style.width to a fixed px — that pin used to write
- *     "800px" over the stylesheet rule and freeze the layout at first size
- *     on any responsive page. Only canvases with NO computed size get pinned.
- *   - WHEEL deltaMode (Firefox): wheel events in "lines" mode (deltaY=±3)
- *     are normalized to pixels (×33) before the exp curve, so the zoom factor
- *     matches Chrome. Without this, Firefox's zoom was ~30× weaker per notch.
- *   - VIDEO leak in destroy(): background video is paused + its timeupdate
- *     listener is removed + the element is src-cleared. Previously a destroyed
- *     chart kept a `<video>` alive via the closure, playing forever.
- *   - SYNTHETIC MOUSE after touch: a 600ms guard after touchend drops the
- *     mousedown/mousemove/mouseup sequence that mobile browsers always fire
- *     after a tap. Before, a single tap could start a preview, cancel it, then
- *     re-start it via the synthetic mouse, leaving a stuck preview.
- *   - LATE update() match window: the 300-bar lookup window is now exposed
- *     as `opts.lateUpdateWindow` (default 300, configurable) and a counter
- *   - DATA validation: invalid candles are counted (warning once per
- *     setData), negative volume is clamped to 0, open=0 falls back to the
- *     previous close (or the low) so `changePct` no longer shows Infinity%.
- *   - DRAWINGS by time: every drawing now stores `t1/t2/tIdx` (unix seconds)
- *     alongside its index, and the index is re-derived on every render via
- *     `_indexForTime(t)`. After a 50k trim that shifts all indices, your
- *     trend lines stay anchored to the same candle (was: "drift to other
- *     candles" — a real problem in live long-running sessions).
- *   - BAND hit-test: only the top/bottom edges (and corners) capture a
- *     click — the interior is now pannable like a Rectangle's interior.
- *   - TEXT tool editor: double-click a text drawing opens an inline DOM
- *     editor (same one used for settings-card fields); pressing Enter commits.
- *   - CODE clean-up: the dead first resetView() at line ~2022 was removed;
- *     window.THEME is re-published at the END of every render so external
- *     editors actually see the live instance theme; _openSettingsCard
- *     auto-discovers ALL keys in `state.settings` (not just a hard-coded
- *     list) — period/mult/fast/slow/signal/bins/color stay first; the local
- *     `pad2` inside drawCountdown no longer shadows the module-level helper.
- *   - TIMEZONE/LOCALE: constructor accepts `opts.timezone` (IANA, e.g.
- *     'Asia/Riyadh') and `opts.locale` (BCP-47, e.g. 'ar-SA'). When set,
- *     tick marks + crosshair time + countdown use the local timezone and
- *     locale for display; data is still stored in Unix seconds. Default
- *     behavior is unchanged (UTC + English short month names).
- *   - MIN PRICE AREA: the safety loop now breaks only when EVERY pane is at
- *     the 28px floor (was: when the LARGEST was ≤28, so a single tall pane
- *     could starve the price area on a small canvas).
- *
- * v2.15.0 — Regression fixes from field testing of v2.14.0 + leftover audit
- *   items. Highlights:
- *   - WHEEL ZOOM DIRECTION restored: wheel up = zoom IN (v2.14.0 inverted it);
- *     ctrl+wheel (trackpad pinch) unchanged — both now use -e.deltaY.
- *   - update() normalizes EVERY tick through _norm() again — the v2.14.0
- *     fast path stored the RAW caller object (Binance string prices,
- *     uncorrected high/low, NaN risk) and kept a live reference to it.
- *   - History pinning sign fixed: rightOffset -= appended when rightOffset < 0
- *     (was += at > 12 — scrolled the WRONG way AND at the WRONG time);
- *     _lastDataLen is now reset by setData/setSymbol/setTimeframe.
- *   - layout.paneBottom = chartBottom again — the v2.14.0 alias pointed at
- *     the pane-stack bottom and dropped the time axis INTO the volume strip.
- *   - DPR cap restored in resize() (mobile 2, desktop 3).
- *   - ResizeObserver feedback loop killed: canvas CSS size is pinned from the
- *     first measurement and no-op resizes are skipped (a hidden-sized canvas
- *     used to double its bitmap by DPR every observer cycle).
- *   - _paneResize is cleared on touchend (a single-finger drag used to keep
- *     resizing the pane FOREVER after the first separator touch).
- *   - PriceFormatter contract fixed everywhere: base = 10^decimals, minMove=1
- *     (v2.14.0 passed decimals AS minMove → 2 rounded prices to 0.02 steps,
- *     0 produced NaN; pane base was hard 100 → MACD on forex showed "0").
- *     Outlier legacy priceScale bases snap to the nearest power of 10 instead
- *     of throwing 'unexpected base' inside the render frame.
- *   - Finished drawings keep their own color (the preview no longer bakes the
- *     active/orange color into the drawing object).
- *   - Right-click deletes a drawing only when the cursor is actually OVER it.
- *   - Countdown no longer keeps the loop at 60fps — the 1s interval alone
- *     drives it (render-on-demand is real again).
- *   - invalidate() added to addDrawing / clearDrawings / removeDrawing /
- *     selectDrawingById / removeMarker; background image repaints on onload.
- *   - computeIndicators() is batched at most once per animation frame
- *     (_scheduleCompute) instead of O(N) on every tick.
- *   - Time snapping is skipped for weekly/monthly timeframes (snapTime) —
- *     week candles no longer move to Thursday, months no longer merge; the
- *     50,000-candle cap trims in batches instead of shift() per tick.
- *   - Crosshair time label derives its format from timeframe.ms (no more
- *     '1D'/'1W'/'1S' string matching); time-axis steps are nice numbers and
- *     getTimeMarks() is cached once per frame instead of built 3 times.
- *   - The per-frame rebuild budget is bypassed for 400ms after wheel/pinch/
- *     momentum too (previously only during mouse drags → indicators 3+
- *     lagged behind during zoom).
- *   - volumeProfile: zero price range no longer discards ALL volume; bounds
- *     and numBins are clamped.
- *   - prompt() replaced by an inline DOM editor for settings-card fields.
- *   - W/H get sane defaults when the canvas is hidden at construction.
- *   - destroy() removes the window resize listener (registered in
- *     _listeners) and cancels the queued indicator computation.
- *   - hline/vline/text switch back to cursor via setTool() (onToolChange
- *     fires) and repaint immediately.
- *
- * v2.14.0 — Correctness & robustness release (40+ audit fixes). Highlights:
- *   - paneToY per-pane scale (2nd/3rd pane indicator was drawn through the
- *     FIRST pane's scale → invisible — the reported "one draws, one doesn't
- *     show" bug), countdown real Unix time + adaptive hh:mm / mm:ss format,
- *     hitTestDrawing ctx ReferenceError, isBaseDecimal power-of-10,
- *     resize()→autoScale, RSI/MACD/SMA/EMA/Bollinger math corrections,
- *     hide→relayout, calculate()-null ≠ error + failure backoff, cache
- *     dataVersion stamping (kills per-tick rebuild storm), drag-bypass of
- *     the rebuild budget, pane budget NaN guard + cap 6, Node/SSR-safe
- *     globals, keydown input/Ctrl/multi-chart guards, complete destroy(),
- *     Delete/right-click delete selected drawing, wheel deltaY/deltaX/ctrl,
- *     left-button-only drags + window mousemove, momentum dt clamp, late
- *     candle update by time match, history view pinning, setData keepView,
- *     honest status bar, working onCrosshair (fractional-index fix), touch
- *     reachability, pointer:coarse detection, pane-value crosshair label.
- *
- * v2.13.0 — Multi-pane + countdown:
- *   - MULTI-PANE: each pane-type indicator (RSI, MACD, Stoch, ...) gets its
- *     OWN small window below the price area — its own background, grid,
- *     scale, mini price-axis labels, separator, and grab handle. They are
- *     NOT overlaid on each other. The price area shrinks to fit ALL panes
- *     (guaranteed ≥120px); each pane is clamped to [60, 200]px. All panes
- *     share the time axis + the offscreen-cache pipeline so panning/zooming
- *     stay smooth. Resizing is per-pane (drag the divider above pane[i] to
- *     resize only pane[i]; double-click resets just that pane).
- *     API: setPaneHeight(paneId, h) | setPaneHeight(h) | resetPaneHeight(id)
- *          getPaneHeight() → array of {id, height, auto, userValue}
- *   - COUNTDOWN: a 2-digit number that floats just to the right of the
- *     forming candle, at the close-price Y level — no border, no card, no
- *     background, just digits. Moves with the candle (X) and with the price
- *     (Y). Counts down based on the timeframe: minutes for H1+, seconds for
- *     sub-hourly, hours for D1+. Loop wakes up once per second (setInterval)
- *     while enabled — zero extra CPU when disabled.
- *     API: chart.showCountdown(bool) | chart.setCountdown({format,color,...})
- *          constructor opt: { countdown: true | {...} }
- *   - chart.destroy() — stops rAF + countdown interval + clears caches.
- *
- * v2.12.0 — Resizable pane + extra hardening:
- *   - DRAG-TO-RESIZE bottom indicator section: grab the divider between the
- *     price area and the RSI/MACD section and drag it up or down — the section
- *     grows/shrinks live, the price area takes the rest. A centered grip pill
- *     and an ns-resize cursor signal the affordance. Double-click resets to
- *     auto. setPaneHeight(h) / resetPaneHeight() / getPaneHeight() are the
- *     programmatic equivalents. Safe bounds (price ≥ 120px, pane ≥ 60px)
- *     prevent collapse.
- *   - INTEGER-SNAP layout: every chart edge (chartTop/paneTop/priceBottom/…)
- *     is floored to a whole CSS pixel in updateLayout(). Sub-pixel boundaries
- *     were the source of the faint 1px vibration on the separator + grid lines
- *     on fractional-DPR displays.
- *   - PER-FRAME CACHE REBUILD BUDGET: at most 2 offscreen indicator bitmaps
- *     rebuild in a single rAF tick. When many indicators all need a rebuild
- *     at once (window resize, bulk setData, theme switch), the rest blit
- *     their previous bitmap this frame and catch up over the next few ticks —
- *     no more 80ms+ hitch that drops a frame.
- *   - ASYNC-CALCULATE GUARD: if calculate() returns a Promise, the chart
- *     refuses to feed it into render() and logs a clear error. Previously this
- *     intermittently "disappeared" the indicator as the Promise resolved into
- *     stale state.
- *   - Safe JSON.stringify in the indicator fingerprint (circular settings no
- *     longer crash the cache key) + tight price-range floor (kills grid-line
- *     vibration when only one candle is in view).
- *
- * v2.11.0 — Render robustness (anti-jitter + anti-disappear):
- *   - RENDER-ON-DEMAND: the chart no longer repaints 60 times per second
- *     forever. It renders exactly once per change (interaction, data update,
- *     API call) and goes fully idle (zero CPU) until the next change. This is
- *     how TradingView / lightweight-charts stay smooth: no more frame-rate
- *     oscillation, no more stutter with heavy colorful indicators. The old
- *     alternating idle throttle (60↔30 fps) is gone — it was a visible
- *     jitter source when anything marked activity periodically.
- *   - PER-INDICATOR OFFSCREEN CACHE: every custom indicator renders into its
- *     own offscreen canvas, rebuilt ONLY when its inputs actually change
- *     (data, visible range, scale, size, settings, theme). Hovering the
- *     crosshair with a heavy multi-color indicator now costs one drawImage —
- *     not a full re-render — so the chart stays fluid.
- *   - An indicator that animates by itself can declare animated: true — it
- *     bypasses the cache and keeps the loop running (its render() is called
- *     every frame, like before).
- *   - AUTO-RETRY for failed calculate(): a transient failure (null/throw on
- *     one update) no longer makes an indicator disappear forever — it is
- *     retried automatically ~every 0.7s until it recovers.
- *   - CANVAS-WRECK GUARD: if user render code touches canvas.width/height
- *     (which wipes the whole bitmap — a classic "everything disappears" bug),
- *     the chart detects it and restores the bitmap + transform instantly.
- *
- * v2.9.0 — Dedicated pane section:
- *   - Pane indicators (RSI/MACD) now render in their own DEDICATED SECTION
- *     inside the chart, carved out below the price area (TradingView-style
- *     oscillator panes) — no longer a translucent layer on top of the candles.
- *     The price area shrinks to make room; candles stay fully visible.
- *   - The section has its own scale (autoScale → paneScale) with labels in the
- *     right axis strip, its own grid + separator, and SHARES the time axis so
- *     panning/zooming stay perfectly smooth.
- *   - The section reserves/frees itself automatically on addIndicator /
- *     removeIndicator / setIndicatorVisible (pane type).
- *   - Height: ~24% of chart height, clamped 80–200px. helpers.paneToY() maps
- *     into the section; def.getRange() can pin the scale (RSI 0..100).
- *
- * v2.8.0 — Stability & Signals:
- *   - Custom indicator render()/calculate() are SANDBOXED (per-indicator
- *     save/restore + try/catch): a buggy indicator can no longer leak canvas
- *     state (transform/clip/alpha/shadow) that visually "moves" the whole
- *     chart, nor leave a half-drawn frame (e.g. buy arrows drawn, sell
- *     arrows missing because the code threw mid-loop)
- *   - Errors are ALWAYS logged (not only in debug mode), shown once as a
- *     toast, and flagged with a red "!" badge on the indicator card until
- *     the indicator recovers
- *   - Markers hardened: ms-epoch / ISO-string / Date times auto-normalized
- *     to unix seconds, invalid shape/position/size coerced to safe defaults,
- *     new setMarkers() batch API (idempotent — safe to call every tick),
- *     and markers are drawn ABOVE indicator fills/gradients so buy/sell
- *     arrows are never covered by translucent indicator areas
- *   - Frame guard: nothing can kill the requestAnimationFrame loop; a failed
- *     frame is logged and the next frame starts clean
- *   - (v2.11.0 replaces the v2.8.0 idle half-rate throttle with true
- *     render-on-demand + per-indicator offscreen caching — smoother and cooler)
- *
- * Algorithms ported 1:1 from TradingView Lightweight Charts (v5):
- *   - optimalCandlestickWidth()  — exact same formula
- *   - candlestickWidth()         — wick parity adjustment
- *   - PriceTickSpanCalculator    — same dividers [2, 2.5, 2] rotation
- *   - PriceTickMarkBuilder       — same min(spans) approach
- *   - TickMarks.build()          — weight-based mark selection
- *   - Coordinate transforms      — internalHeight + scaleMargins
- *   - HiDPI rendering            — bitmap vs media coordinates
+ * التفاعل بالفارة / MOUSE MAP
+ * ---------------------------------------------------------------------------
+ *   سحب الشارت = تحريك • قذفة سريعة = انزلاق بالقصور الذاتي على قدر سرعة
+ *   الفارة (سحب عادي = توقف فوري) • العجلة = زوم سلس • سحب محور السعر =
+ *   زوم عمودي • سحب محور الوقت = تمرير • نقرة مزدوجة على محور السعر =
+ *   إرجاع تلقائي.
  *
  * License: Apache-2.0
  * ============================================================================= */
@@ -477,7 +118,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.48.0';
+const VERSION = '2.49.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1642,9 +1283,18 @@ class TradingChart {
     this._freePanUnlocked = false;  // v2.46.0 GATED FREE PAN: the 2D free drag is OFF until the price-axis drag unlocks it
     this._lastPanX = 0;             // last X position during drag (for velocity calc)
     this._lastPanTime = 0;          // last timestamp during drag
-    // v2.6.0: Gentler momentum — higher friction (stops sooner) + stronger
-    // smoothing (instantaneous spikes weighted less) + max velocity cap.
-    this._momentumFriction = 0.90;  // velocity × 0.90 per frame → stops in ~0.5s
+    // v2.49.0 SPEED-FOLLOWING GLIDE (user: "التمرير نريد ان نضيف تلك الميزة
+    // مثل التي على الجوانب عندما يمرر بسرعة نريد الشارت ان تكون فيه تلك
+    // الحركة وعندما يمرر ببطء يمر ببطء اوك واجعلها لا تتوقف بسرعة بل حسب
+    // سرعة الفارة ولكن عند السحب العادي لا نريدها ان تبقا تمرر الشارت"):
+    // the flick coast now rides a gentler exponential tail (friction 0.94)
+    // and a WIDER velocity range (cap 2.0 px/ms) so the glide DISTANCE is
+    // proportional to how fast the mouse was really moving — a soft flick
+    // (≈0.5 px/ms) settles after ~140px, a hard flick (≈2.0 px/ms) glides
+    // ~550px — and it never brakes abruptly: it settles like the time-axis
+    // scroll always has. A NORMAL drag (release below the fast-flick gate)
+    // still STOPS DEAD — a positioning drag never drifts.
+    this._momentumFriction = 0.94;  // velocity × 0.94 per frame → long smooth tail (~1.5s settle)
     // v2.11.0: Render-on-demand + per-indicator offscreen cache (anti-jitter)
     this._lastActivity = performance.now();  // last interaction / data update
     this._needsRender = true;                // dirty flag — render only when set
@@ -1652,14 +1302,15 @@ class TradingChart {
     this._indCache2 = new Map();             // id -> {canvas, octx, stamp, ok} offscreen cache
     this._cacheHits = 0; this._cacheMisses = 0;  // debug counters
     this._momentumThreshold = 0.05; // px/ms — below this, momentum stops
-    this._momentumMaxVelocity = 1.2; // px/ms cap so flicks never fly across the chart
-    // v2.20.0: Momentum only fires on FAST flicks that STARTED NEAR a chart
-    // edge — a small/slow drag in the middle of the chart now stops dead on
-    // release instead of drifting a few extra bars (which made the chart feel
-    // heavy even though it isn't). See _shouldStartMomentum().
+    this._momentumMaxVelocity = 2.0; // px/ms cap — high enough that a hard flick really flies (coast ∝ release speed)
+    // v2.49.0: the flick gate is VELOCITY-ONLY now — the v2.20.0 edge-zone
+    // rule (the drag had to START in the outer 20% of the chart) is GONE:
+    // a fast flick coasts from ANYWHERE on the plot, the same rule the
+    // time-axis drag (the side strip) has always had. A normal slow drag
+    // still stops dead on release — the gate below is what separates a
+    // real flick from a reposition. See _shouldStartMomentum().
     this._momentumFastVelocity = 0.45; // px/ms ≈ 450 px/s — real flick, not a nudge
     this._vMomentumFastVelocity = 0.25; // v2.41.1 FREE PAN: vertical flick threshold (gentler — a modest up/down flick coasts)
-    this._momentumEdgeRatio    = 0.20; // 20% of chart width from each side = edge zone
     // v2.12.0: Per-frame offscreen-rebuild budget — at most 2 indicators rebuild
     // their cached bitmap in a single frame. When many indicators all need a
     // rebuild at once (window resize, bulk data reset), the rest are deferred
@@ -3902,7 +3553,8 @@ class TradingChart {
     this._dragHandle = null;
     this._dragWhole = null;
     // v2.4.0+: Start momentum scrolling on touch release (if panning velocity is significant)
-    // v2.20.0: only if the flick was fast AND it started near a chart edge.
+    // v2.49.0: velocity-only gate — a fast flick coasts from ANYWHERE on the
+    // plot (the v2.20.0 edge-zone rule is gone); a normal slow drag stops dead.
     if (this.isDragging) {
       this.isDragging = false;
       if (this._shouldStartMomentum(this.touchStartX)) {
@@ -4828,7 +4480,8 @@ class TradingChart {
     if (this.isDragging) {
       this.isDragging = false;
       // v2.4.0+: Start momentum scrolling if the pan velocity is significant
-      // v2.20.0: only if the flick was fast AND it started near a chart edge.
+      // v2.49.0: velocity-only gate — a fast flick coasts from ANYWHERE on the
+      // plot (the v2.20.0 edge-zone rule is gone); a normal slow drag stops dead.
       if (this._shouldStartMomentum(this.dragStartX)) {
         this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
       }
@@ -12187,31 +11840,26 @@ class TradingChart {
     this.markers = [];
     this._destroyed = true;
   }
-  // v2.20.0: Decide whether the just-ended pan should coast (inertia) or stop
-  // dead. The chart only coasts when BOTH are true:
-  //   1. The release velocity exceeds _momentumFastVelocity (a real flick, not
-  //      a slow reposition). The old code only checked _momentumThreshold
-  //      (0.05 px/ms ≈ 50 px/s) so even a slow drag drifted a few extra bars,
-  //      which read as "the chart is heavy".
-  //   2. The drag STARTED inside one of the edge zones — the leftmost or
-  //      rightmost _momentumEdgeRatio of the chart area. A drag that started
-  //      in the center is treated as a precise reposition and stops on release.
-  // startX is the canvas-space X where the drag began (dragStartX for mouse,
-  // touchStartX for touch).
+  // v2.49.0: Decide whether the just-ended pan should coast (inertia) or stop
+  // dead. The check is VELOCITY-ONLY (user: "مثل التي على الجوانب ... عندما
+  // يمرر بسرعة نريد الشارت ان تكون فيه تلك الحركة ... ولكن عند السحب
+  // العادي لا نريدها ان تبقا تمرر الشارت"):
+  //   1. The release velocity must exceed _momentumFastVelocity (0.45 px/ms ≈
+  //      450 px/s) — a REAL flick. A normal drag (slow release, precise
+  //      repositioning) falls below the gate and STOPS DEAD, exactly like the
+  //      reference platforms.
+  //   2. WHERE the drag started no longer matters: the v2.20.0 edge-zone rule
+  //      (flicks only coasted when they started in the outer 20% of the
+  //      chart) is removed — a flick coasts from ANYWHERE on the plot, the
+  //      same rule the time-axis drag strip has always had. The coast length
+  //      itself is proportional to the release speed (see _momentumFriction /
+  //      _momentumMaxVelocity): slow flick = short gentle glide, fast flick =
+  //      long glide, and it settles gradually — never an abrupt stop.
+  // startX is kept for call-site compatibility and ignored.
   _shouldStartMomentum(startX) {
     const v = Math.abs(this._panVelocity);
     if (v < this._momentumThreshold) return false;      // baseline: pointer basically still
-    if (v < this._momentumFastVelocity) return false;   // must be a real flick
-    if (startX === undefined || startX === null) return false;
-    const left = this.chartLeft  || 0;
-    const right = this.chartRight || (this.W || 0);
-    const w = right - left;
-    if (w <= 0) return false;                            // layout not ready yet
-    const edge = w * this._momentumEdgeRatio;
-    const xRel = startX - left;
-    if (xRel < 0 || xRel > w) return false;              // started outside the chart area
-    // Edge zone = first `edge` px OR last `edge` px of the chart area.
-    return (xRel <= edge) || (xRel >= w - edge);
+    return v >= this._momentumFastVelocity;             // must be a real flick — anywhere on the plot
   }
   // v2.4.0+: Apply momentum scrolling. Called every frame from the render loop.
   // Moves the chart by velocity * deltaTime, then applies friction. Stops when
