@@ -1,5 +1,28 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.46.1 — CONTEXT MENU CLEANUP + CLICKABLE ⊕ (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.47.0 — CENTERED COUNTDOWN + CROSSHAIR YIELDS (chart-webgl.js)
+ *
+ * v2.47.0 — THE COUNTER READS CLEAN (user: "العداد نلاحض ان الرقم لي داخله
+ *   منحاز للجهة اليمنى لماذا لا تضعه في المنتصف وايضا محور الفارة الذي
+ *   يتبع سهم الفارة عندما يصل الى العاد يحدث تداخل يصبح الارقام فوق
+ *   بعضها ولا نريد ان يحدث هذا"):
+ *   • COUNTDOWN DIGITS CENTERED: the bar-close countdown tag on the price
+ *     axis had its number right-aligned at W-6 (the axis-number x) — it
+ *     hugged the RIGHT edge of its card with dead space on the left. The
+ *     digits now render in the MIDDLE of the strip slot
+ *     (chartRight + stripW/2), like the counter it is.
+ *   • NO NUMBERS-ON-NUMBERS: when the crosshair price tag glides onto the
+ *     countdown tag the two cards used to print THROUGH each other — in
+ *     this GL engine the crosshair tag background is a GPU pass that
+ *     renders UNDER the text overlay, so the countdown digits stayed
+ *     visible INSIDE the crosshair card and the numbers stacked. The
+ *     countdown tag now HIDES while the crosshair tag physically covers it
+ *     (18px cards, center distance < 19px) — the same cover-only rule the
+ *     price tag has had since v2.26.0 — and reappears when it moves away.
+ *   • The crosshair covering the PRICE tag no longer kills the countdown
+ *     card with it (the old early `return` also hid the countdown, which
+ *     sits 20px away, NOT covered — TradingView keeps it visible); only
+ *     the covered tag yields now.
+ *   • Fixed in BOTH engines.
  *
  * v2.46.1 — NO STRANGE CARDS, A WORKING ⊕ (user: "عند الضغط بالزر الايمن
  *   تبع الفارة ونمرر الفارة على زر alerts تضهر بطاقة غريبة شبه شفافة
@@ -567,7 +590,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.46.1';
+const VERSION = '2.47.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -12413,7 +12436,22 @@ class TradingChart {
     ctx.lineTo(this.chartRight, ys);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (crosshairNear) return;   // v2.26.0: tags overlap (|dy| < 18) — crosshair wins
+    // v2.47.0: tag slot geometry hoisted OUT of the price-tag branch — the
+    // countdown tag below needs the SAME clampedY/stripW even when the
+    // crosshair covers the price tag (it sits 20px away, not covered).
+    ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
+    const stripW = this.W - this.chartRight;
+    const labelY = Math.floor(y) - 9;
+    // Clamp label Y so it stays within the price axis area
+    const minY = this.chartTop;
+    const maxY = (this.layout.paneBottom || this.chartBottom) - 18;
+    const clampedY = clamp(labelY, minY, maxY);
+    if (crosshairNear) {
+      // v2.26.0: tags overlap (|dy| < 18) — crosshair wins. v2.47.0: only
+      // the PRICE tag yields; the countdown tag below is NOT covered and
+      // must stay visible (TradingView keeps it) — the old early `return`
+      // here also killed the countdown card.
+    } else {
     // v2.26.0 (TradingView/LWC PriceAxisViewRenderer): the last-price tag
     // is a FULL SLOT INSIDE the axis strip — it spans chartRight..W with an
     // opaque background and the price text right-aligned at the SAME x the
@@ -12430,12 +12468,6 @@ class TradingChart {
     // looked bigger than a number row. Now the tag is visually identical to
     // the row it replaces — same font, same right-aligned x (W-6).
     ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
-    const stripW = this.W - this.chartRight;
-    const labelY = Math.floor(y) - 9;
-    // Clamp label Y so it stays within the price axis area
-    const minY = this.chartTop;
-    const maxY = (this.layout.paneBottom || this.chartBottom) - 18;
-    const clampedY = clamp(labelY, minY, maxY);
     ctx.fillStyle = color;
     // v2.29.0: the card background goes to the UI (text) LAYER, not the GPU
     // layer. fillRect here is a GPU pass — the GL canvas sits BEHIND the text
@@ -12449,6 +12481,7 @@ class TradingChart {
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, this.W - 6, clampedY + 9);
     ctx.textAlign = 'left';
+    }
     // v2.40.0 (TradingView): countdown as a SECOND full-slot axis tag right
     // below the current-price tag ("00:50"). Same strip geometry; flips
     // ABOVE the price tag when there is no room below; hidden when the
@@ -12459,7 +12492,20 @@ class TradingChart {
       let cdY = clampedY + 20;
       const cdMaxY = (this.layout.paneBottom || this.chartBottom) - 19;
       if (cdY > cdMaxY) cdY = clampedY - 20;
-      if (cdY >= this.chartTop) {
+      // v2.47.0 NO NUMBERS-ON-NUMBERS (user: "محور الفارة الذي يتبع سهم
+      // الفارة عندما يصل الى العداد يحدث تداخل يصبح الارقام فوق بعضها
+      // ولا نريد ان يحدث هذا"): the crosshair price tag glides down the
+      // axis with the cursor; when it reached the countdown tag the two
+      // cards printed THROUGH each other — in this GL engine the crosshair
+      // tag bg is a GPU pass that renders UNDER the text overlay, so the
+      // countdown digits stayed visible INSIDE the crosshair card and the
+      // two numbers stacked. The countdown tag now HIDES while the
+      // crosshair tag physically covers it (18px cards, center distance
+      // < 19px) — the same cover-only rule the price tag has had since
+      // v2.26.0. It reappears the moment the crosshair moves away.
+      const cdCovered = this.mouseInside && this.crosshairIndex !== null &&
+                        Math.abs(this.mouseY - (cdY + 9)) < 19;
+      if (cdY >= this.chartTop && !cdCovered) {
         // v2.40.2 (user request): the countdown tag inherits the CURRENT-PRICE
         // tag color (bull/bear — or the custom priceLineColor when
         // priceLineFollowCandle=false) so it is visible at a glance exactly
@@ -12471,8 +12517,14 @@ class TradingChart {
         else { _plainRoundPath(ctx, this.chartRight, cdY, stripW, 18, 4); ctx.fill(); }
         ctx.fillStyle = cdUser || this.theme.textBright;
         ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
-        ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-        ctx.fillText(cdText, this.W - 6, cdY + 9);
+        // v2.47.0 CENTERED (user: "العداد نلاحض ان الرقم لي داخله منحاز
+        // للجهة اليمنى لماذا لا تضعه في المنتصف"): the countdown digits
+        // are CENTERED inside the strip slot — they were right-aligned at
+        // W-6 (the axis-number x), so the number hugged the RIGHT edge of
+        // the card with dead space on its left. The middle of the slot is
+        // chartRight + stripW/2.
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(cdText, this.chartRight + stripW / 2, cdY + 9);
         ctx.textAlign = 'left';
       }
     }
