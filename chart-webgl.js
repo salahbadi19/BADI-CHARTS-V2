@@ -1,17 +1,29 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.45.0 — SCALE-STRIP ZOOM + FREE 2D PAN (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.46.0 — GATED FREE PAN: THE STRIP UNLOCKS IT (chart-webgl.js)
  *
- * v2.45.0 — SCALE ON THE STRIP, FREEDOM IN THE PLOT (user, reading the
- *   reference platform chart: "عندما نسحب على الشريط السعري يكبر طول الشموع
- *   ويصغر طولها والشارت يصبح حر تماما التحريك الشموع في كل اتجاه"):
- *   • PRICE-STRIP DRAG = VERTICAL ZOOM again (v2.42.0 Vela scale): drag UP
- *     and the candles STRETCH (range shrinks), drag DOWN and they SHRINK
- *     (range widens), anchored at the price under the press point. A zoom
- *     STOPS DEAD on release — no coast.
- *   • PLOT DRAG = FREE 2D PAN again (v2.41.1): dragging the candles moves
- *     them in EVERY direction (right/left AND up/down, diagonal included)
- *     with a flick coast on both axes. The v2.43.0 horizontal-only limit
- *     is undone.
+ * v2.46.0 — THE FREE DRAG IS EARNED, NOT PRE-ENABLED (user: "لكن ذالك
+ *   السحب الحر قلنا نريده ان يفعل عندما نمرر الفارة فوق محور السعر ونسحب
+ *   الى الاعلى او الاسفل لكي يفعل وليس يكون مفعل مسبقا"):
+ *   • The v2.45.0 free 2D plot drag is NO LONGER on from load. A fresh
+ *     chart pans HORIZONTAL-ONLY again (the v2.43.0 rule).
+ *   • ACTIVATION: hover the PRICE AXIS and drag up/down. The strip keeps
+ *     ZOOMING (v2.45.0 Vela scale, unchanged) and that same gesture TURNS
+ *     THE FREE DRAG ON — from then on the plot drag moves the candles in
+ *     EVERY direction (2D pan + flick coast, the v2.45.0 feel).
+ *   • RE-LOCK (the user's own dbl-click rule, v2.43.0: "النقر المزدوج يعيد
+ *     ضبط الشارت وتلغى تلك الميزة"): double-clicking the price axis
+ *     (auto-fit reset) and every full resetView() (time-axis dbl-click, R
+ *     key, context menu, fresh setData/clear/setTimeframe) return the
+ *     chart to the pristine horizontal-only state. Live update() ticks
+ *     never touch the lock.
+ *   • Touch: the one-finger plot drag follows the same lock (h-only until
+ *     unlocked) — there is no hover on touch, so the unlock stays a mouse
+ *     gesture. Pinch zoom is untouched.
+ *   • Fixed in BOTH engines.
+ *
+ * v2.45.0 — SCALE ON THE STRIP, FREEDOM IN THE PLOT: strip drag = vertical
+ *   zoom (kept), plot drag = free 2D pan — but the freedom was PRE-ENABLED
+ *   from load; v2.46.0 gates it behind the price-axis drag.
  *   • Wheel: plot = horizontal zoom, strip = vertical zoom. Time-axis drag
  *     = scroll. Double-click strip = auto-fit reset. Touch one-finger =
  *     2D pan. Per-pane scales: the strip rows over an indicator pane zoom
@@ -533,7 +545,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.45.0';
+const VERSION = '2.46.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3536,6 +3548,7 @@ class TradingChart {
     this._lastVTgt = null;          // v2.41.1 FREE PAN: pane scale target for the vertical inertia
     this._panVOn = false;           // v2.41.1 FREE PAN: vertical component engaged (3px threshold)
     this._panVTgt = null;           // v2.41.1 FREE PAN: pane scale target of the active drag
+    this._freePanUnlocked = false;  // v2.46.0 GATED FREE PAN: the 2D free drag is OFF until the price-axis drag unlocks it
     this._lastPanX = 0;             // last X position during drag (for velocity calc)
     this._lastPanTime = 0;          // last timestamp during drag
     // v2.6.0: Gentler momentum — higher friction (stops sooner) + stronger
@@ -5770,11 +5783,11 @@ class TradingChart {
       this.rightOffset = this.touchStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
-      // v2.45.0 FREE 2D PAN: one-finger drag pans BOTH axes again (the
-      // reference platform: the chart is completely free) — the vertical
-      // engages after 3px so horizontal swipes keep auto-fit.
+      // v2.45.0 FREE 2D PAN → v2.46.0 GATED: one-finger drag follows the
+      // same lock — horizontal-only until the price-axis drag unlocked the
+      // free pan (no hover on touch, so the unlock stays a mouse gesture).
       const dyT = y - (this.touchStartY === undefined ? y : this.touchStartY);
-      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
+      if (this._freePanUnlocked && !this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
       const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
       if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
       // v2.4.0+: Track velocity for momentum scrolling (touch)
@@ -6100,15 +6113,17 @@ class TradingChart {
       this.rightOffset = this.dragStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
-      // v2.45.0 FREE 2D PAN: the vertical component is BACK (user, reading
-      // the reference platform: 'the chart becomes COMPLETELY free — the
-      // candles move in every direction'). Dragging up/down in the plot
-      // MOVES the candles up/down from their place; the vertical engages
-      // after 3px so a pure horizontal swipe never freezes auto-fit, and a
-      // diagonal drag pans both axes at once. The vertical ZOOM stays on
-      // the price strip (drag) and the wheel.
+      // v2.45.0 FREE 2D PAN → v2.46.0 GATED FREE PAN (user: "ذلك السحب الحر
+      // قلنا نريده أن يُفعّل عندما نمرر الفأرة فوق محور السعر ونسحب إلى
+      // الأعلى أو الأسفل لكي يُفعّل، وليس يكون مُفعّل مسبقاً"): the free
+      // drag is NOT pre-enabled. Until the user drags the PRICE AXIS (the
+      // strip zoom — that gesture ACTIVATES it), the plot drag stays
+      // HORIZONTAL-ONLY (v2.43.0). Once unlocked: dragging up/down MOVES the
+      // candles up/down (engages after 3px, a diagonal pans both axes at
+      // once, a flick coasts). The vertical ZOOM stays on the strip drag
+      // and the wheel.
       const dyT = y - (this.dragStartY === undefined ? y : this.dragStartY);
-      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
+      if (this._freePanUnlocked && !this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
       const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
       if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
       // v2.4.0+: Track velocity for momentum scrolling
@@ -6997,6 +7012,12 @@ class TradingChart {
       // restored this release). ~×1.5 per 120px, exp curve of v2.42.0.
       const dy = y - d.startY;
       if (Math.abs(dy) > 2) d.moved = true;
+      // v2.46.0 GATED FREE PAN: this very gesture — hovering the price axis
+      // and dragging up/down — is what ACTIVATES the free drag (user: "قلنا
+      // نريده أن يُفعّل عندما نمرر الفأرة فوق محور السعر ونسحب"). The strip
+      // keeps ZOOMING (below); the drag itself unlocks the plot's 2D
+      // freedom (re-locked by the dbl-click reset / resetView).
+      if (d.moved) this._freePanUnlocked = true;
       if (!this._manualScaleFor(d.key)) { this._axisDrag = null; return; }
       const F = Math.exp(clamp(dy, -600, 600) * 0.0035);
       this._setManualRange(d.key,
@@ -7254,6 +7275,7 @@ class TradingChart {
       const tgt = this._scaleTargetAt(x, y);
       if (this._manualRanges && this._manualRanges[tgt.key]) {
         delete this._manualRanges[tgt.key];
+        this._freePanUnlocked = false;   // v2.46.0 GATED FREE PAN: the reset cancels the free mode (user, v2.43.0: "النقر المزدوج يعيد ضبط الشارت وتلغى تلك الميزة")
         this.autoScale();
         const _t = badiT(this, 'priceScaleReset');
         this.showToast(typeof _t === 'function' ? _t() : _t);
@@ -7459,6 +7481,7 @@ class TradingChart {
   resetView() {
     this._cancelZoomAnim();   // v2.39.0: a pending zoom glide must not fight the reset
     if (this._manualRanges) this._manualRanges = {};   // v2.40.0: fresh scales
+    this._freePanUnlocked = false;   // v2.46.0 GATED FREE PAN: a full reset returns the pristine horizontal-only state
     this._vMomentum = null; this._lastVTgt = null;     // v2.41.1 FREE PAN: stop vertical inertia
     this._axisDrag = null;
     this.barSpacing = 8;
