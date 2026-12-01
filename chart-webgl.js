@@ -1,5 +1,28 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.47.0 — CENTERED COUNTDOWN + CROSSHAIR YIELDS (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.48.0 — ZOOM REFINED: EVERY ZOOM GLIDES (chart-webgl.js)
+ *
+ * v2.48.0 — THE LAST TWO SNAP-ZOOM PATHS GO SMOOTH (user: "نريد ان نجرب
+ *   تعديلات على الزوم اضنه يحتاج الى تحسينات"):
+ *   • SMOOTH VERTICAL ZOOM: wheel on the price axis (or a pane strip) used
+ *     to SNAP the range instantly while the plot wheel GLIDED (v2.39.0) —
+ *     the mismatch read as unfinished. The pane's manual price range now
+ *     exponentionally GLIDES toward the wheel target (_vZoomStep, the
+ *     vertical mirror of _zoomStep): the SPAN is interpolated with the same
+ *     timeConstant, then min/max are REBUILT from the anchor price + its
+ *     pixel fraction so the price under the cursor NEVER moves during the
+ *     glide — exactly the algebra the horizontal zoom uses to recompute
+ *     rightOffset from the interpolated barSpacing. Stacked notches
+ *     compound into the target; wheeling the other way mid-glide reverses
+ *     it smoothly.
+ *   • SMOOTH +/−: the zoom buttons, the +/− keys and zoomAtCenter() now
+ *     ride the SAME _zoomAnim glide the wheel uses (anchored at the chart
+ *     center) — was the last instant jump left.
+ *   • HANDOFF RULES: the strip drag, the vertical pan (drag + flick coast)
+ *     and the dbl-click auto-fit CANCEL an in-flight vertical glide
+ *     (_cancelZoomAnim now kills both animators) — nothing ever fights the
+ *     hand for the range. opts.zoom.animated:false keeps both paths
+ *     instant for hosts that want the old behavior.
+ *   • BOTH engines.
  *
  * v2.47.0 — THE COUNTER READS CLEAN (user: "العداد نلاحض ان الرقم لي داخله
  *   منحاز للجهة اليمنى لماذا لا تضعه في المنتصف وايضا محور الفارة الذي
@@ -590,7 +613,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.47.0';
+const VERSION = '2.48.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3813,6 +3836,18 @@ class TradingChart {
     };
     this._zoomAnim = { active: false, targetBS: this.barSpacing, toRO: this.rightOffset, anchorIdx: 0, anchorX: 0, lastT: 0 };
     this._zoomRAF = null;
+    // v2.48.0: the VERTICAL zoom animator — the exact vertical mirror of
+    // _zoomAnim. Wheel on the price axis / a pane strip used to SNAP the
+    // range instantly while the plot wheel GLIDED (v2.39.0) — the mismatch
+    // read as unfinished. Now the pane's manual price range exponentionally
+    // glides toward the wheel target, and the price under the cursor stays
+    // at the SAME PIXEL for the whole glide (the span is interpolated, then
+    // min/max are REBUILT from the anchor + its pixel fraction — the same
+    // algebra _zoomStep uses to recompute rightOffset from the interpolated
+    // barSpacing). Stacked notches compound into the target, wheeling the
+    // other way mid-glide reverses it smoothly.
+    this._vZoomAnim = { active: false, key: null, tMin: 0, tMax: 0, anchor: 0, frac: 0.5, lastT: 0 };
+    this._vZoomRAF = null;
 
     // Price scales
     // v2.15.0 FIX: base = 10^decimals with minMove = 1 (the v2.14.0-era code
@@ -6725,6 +6760,10 @@ class TradingChart {
         const base = tgt.scale && tgt.scale._priceRange;
         if (base && isFinite(base.min) && isFinite(base.max)) {
           const y0 = Math.min(Math.max(y, tgt.top), tgt.bottom);
+          // v2.48.0: the strip drag takes the range over DIRECTLY — any
+          // in-flight vertical zoom glide dies here (it would fight the
+          // hand for the range).
+          this._cancelZoomAnim();
           this._axisDrag = {
             type: 'price', key: tgt.key, top: tgt.top, bottom: tgt.bottom,
             startY: y, base: { min: base.min, max: base.max },
@@ -6994,6 +7033,9 @@ class TradingChart {
     if (!tgt || !tgt.scale || !dyPx) return;
     const r = tgt.scale._priceRange;
     if (!r || !isFinite(r.min) || !isFinite(r.max)) return;
+    // v2.48.0: the vertical pan (drag or flick coast) owns the range now —
+    // any in-flight vertical zoom glide dies so the two never fight.
+    this._cancelZoomAnim();
     // Derive the price-per-px from the scale's OWN coordinate mapping
     // (scaleMargins / volume sub-areas never skew it) — the translate is
     // then EXACTLY 1:1 with the pointer on every pane. The slope is
@@ -7140,10 +7182,40 @@ class TradingChart {
           const F = Math.exp(-clamp(_delta, -240, 240) * this._wheelCoef(_dy, e));
           const y0 = Math.min(Math.max(y, tgt.top), tgt.bottom);
           const anchor = tgt.scale.coordinateToLogical(y0 - tgt.top, 0);
-          this._setManualRange(tgt.key,
-            anchor + (base.min - anchor) * F,
-            anchor + (base.max - anchor) * F);
-          this.autoScale();
+          if (!this._zoomCfg.animated) {
+            // Legacy instant path (opts.zoom.animated === false)
+            this._setManualRange(tgt.key,
+              anchor + (base.min - anchor) * F,
+              anchor + (base.max - anchor) * F);
+            this.autoScale();
+            return;
+          }
+          // v2.48.0 SMOOTH VERTICAL ZOOM: the range no longer snaps — it
+          // GLIDES to the target through _vZoomStep, with the price under
+          // the cursor pinned to its pixel. The target is seeded from the
+          // LIVE range (manual if the pane is already zoomed, else the
+          // auto-fit base), stacked notches compound exponentially into it,
+          // and the anchor locks on the FIRST event of a glide series.
+          const vz = this._vZoomAnim;
+          const cur = (this._manualRanges && this._manualRanges[tgt.key]) || base;
+          if (!vz.active || vz.key !== tgt.key) {
+            vz.key = tgt.key;
+            vz.anchor = anchor;
+            vz.frac = (y0 - tgt.top) / Math.max(1, tgt.bottom - tgt.top);
+            vz.tMin = cur.min; vz.tMax = cur.max;
+            // v2.48.0 FIX: LOCK the current range as a MANUAL range right
+            // now (the old instant path did this implicitly via
+            // _setManualRange). _vZoomStep reads _manualRanges[key] as its
+            // starting point every frame — without this, its first frame
+            // found no manual range, bailed, and the glide never started.
+            this._setManualRange(tgt.key, cur.min, cur.max);
+          }
+          vz.tMin = anchor + (vz.tMin - anchor) * F;
+          vz.tMax = anchor + (vz.tMax - anchor) * F;
+          vz.active = true;
+          vz.lastT = 0;
+          this._touchInteract();   // bypass the rebuild budget while gliding
+          if (!this._vZoomRAF) this._vZoomRAF = requestAnimationFrame((t) => this._vZoomStep(t));
         }
       }
       return;
@@ -7250,10 +7322,48 @@ class TradingChart {
 
   // v2.39.0: cancel an in-flight zoom animation (pan / pinch / setData take
   // over the viewport directly).
+  // v2.48.0: cancels BOTH glides — the horizontal (barSpacing) and the new
+  // vertical (price-range) one. Every viewport takeover (plot pan, strip
+  // drag, touch, pinch, reset, destroy) calls this, so both animators die
+  // together and nothing fights the hand.
   _cancelZoomAnim() {
     if (this._zoomAnim) this._zoomAnim.active = false;
     this._zoomAnim.targetBS = this.barSpacing;   // v2.39.0 FIX: drop the stale target — the next wheel series starts from the CURRENT spacing
     if (this._zoomRAF) { cancelAnimationFrame(this._zoomRAF); this._zoomRAF = null; }
+    if (this._vZoomAnim) {
+      this._vZoomAnim.active = false;
+      this._vZoomAnim.key = null;   // stale target dropped — the next series re-seeds from the LIVE range
+    }
+    if (this._vZoomRAF) { cancelAnimationFrame(this._vZoomRAF); this._vZoomRAF = null; }
+  }
+
+  // v2.48.0: the VERTICAL smooth-zoom animator — exponential glide of the
+  // pane's manual range toward the wheel target. The SPAN is interpolated
+  // (same timeConstant as the horizontal glide), then min/max are REBUILT
+  // from the anchor price + its pixel fraction so the price under the
+  // cursor NEVER moves during the glide:
+  //   y(anchor) = top + frac·H  ⇒  max = anchor + frac·S, min = anchor − (1−frac)·S
+  _vZoomStep(now) {
+    const vz = this._vZoomAnim;
+    this._vZoomRAF = null;
+    if (!vz.active) return;
+    if (!this._manualScaleFor(vz.key)) { vz.active = false; return; }
+    const cur = this._manualRanges && this._manualRanges[vz.key];
+    if (!cur) { vz.active = false; return; }
+    const dt = Math.min(64, Math.max(1, vz.lastT ? now - vz.lastT : 16));
+    vz.lastT = now;
+    const k = 1 - Math.exp(-dt / this._zoomCfg.timeConstant);
+    const curSpan = cur.max - cur.min;
+    const tSpan = vz.tMax - vz.tMin;
+    let s = curSpan + (tSpan - curSpan) * k;
+    if (Math.abs(tSpan - s) < Math.max(1e-9, Math.abs(tSpan) * 1e-6)) s = tSpan;
+    this._setManualRange(vz.key,
+      vz.anchor - (1 - vz.frac) * s,
+      vz.anchor + vz.frac * s);
+    this.autoScale();
+    this.invalidate();
+    if (s !== tSpan) this._vZoomRAF = requestAnimationFrame((t) => this._vZoomStep(t));
+    else vz.active = false;
   }
 
   // v2.39.0: configure the smooth zoom at runtime.
@@ -7324,6 +7434,7 @@ class TradingChart {
     if (this.inPriceAxis(x, y)) {
       const tgt = this._scaleTargetAt(x, y);
       if (this._manualRanges && this._manualRanges[tgt.key]) {
+        this._cancelZoomAnim();   // v2.48.0: an in-flight vertical glide must not re-create the range the reset just deleted
         delete this._manualRanges[tgt.key];
         this._freePanUnlocked = false;   // v2.46.0 GATED FREE PAN: the reset cancels the free mode (user, v2.43.0: "النقر المزدوج يعيد ضبط الشارت وتلغى تلك الميزة")
         this.autoScale();
@@ -7513,19 +7624,33 @@ class TradingChart {
   }
 
   zoomAtCenter(factor) {
-    // Same derivation as onWheel, but anchor at chart center
+    // v2.48.0: the +/− buttons, the +/− keys and any host UI call now GLIDE
+    // through the SAME _zoomAnim machinery the wheel uses (was: an instant
+    // jump — the last remaining un-animated zoom path). Anchor = the chart
+    // center; repeated clicks compound into the target while it glides.
     const cx = (this.chartLeft + this.chartRight) / 2;
-    const oldSpacing = this.barSpacing;
-    let newSpacing = clamp(oldSpacing * factor, this.minBarSpacing, this.maxBarSpacing);
-    if (newSpacing === oldSpacing) return;
     const N = this.sim.candles.length;
-    const idx = this.xToIndex(cx);
-    const distFromRight = this.chartRight - cx;
-    this.barSpacing = newSpacing;
-    this.rightOffset = distFromRight / newSpacing - (N - 1 - idx);
-    this.constrainRightOffset();
-    this.invalidateTimeMarks();
-    this.autoScale();
+    if (N === 0) return;
+    const z = this._zoomAnim;
+    if (!z.active) { z.anchorIdx = this.xToIndex(cx); z.anchorX = cx; z.targetBS = this.barSpacing; }
+    z.targetBS = clamp(z.targetBS * factor, this.minBarSpacing, this.maxBarSpacing);
+    z.toRO = (this.chartRight - z.anchorX) / z.targetBS - (N - 1 - z.anchorIdx);
+    if (!this._zoomCfg.animated) {
+      // Legacy instant path (opts.zoom.animated === false)
+      this.barSpacing = z.targetBS;
+      this.rightOffset = z.toRO;
+      z.targetBS = this.barSpacing;
+      z.active = false;
+      this.constrainRightOffset();
+      this.invalidateTimeMarks();
+      this.autoScale();
+      this.invalidate();
+      return;
+    }
+    z.active = true;
+    z.lastT = 0;
+    if (!this._zoomRAF) this._zoomRAF = requestAnimationFrame((t) => this._zoomStep(t));
+    this.invalidate();
   }
 
   resetView() {
