@@ -20009,9 +20009,13 @@ const BADI_SELFTEST = (() => {
       assertTrue(items.length >= 4, 'alert items present');
       assertTrue(items.some(i => i.id === 'alert-delete'), 'delete exists');
       assertTrue(items.some(i => i.id === 'alert-edit'), 'edit exists');
+      // v2.46.1: the color option is an INLINE swatch grid — no hex names.
+      const acg = items.find(i => i.id === 'alert-color');
+      assertTrue(acg && Array.isArray(acg.swatchGrid) && acg.swatchGrid.length === 8 &&
+                 !acg.submenu, 'color = inline swatch grid, no submenu');
       return true;
     });
-    t('menu: default items include add-alert + alerts submenu', () => {
+    t('menu: default items include add-alert; alerts submenu REMOVED (v2.46.1)', () => {
       const chart = {
         _badiLang: 'en', theme: {}, drawings: [],
         canvas: { getBoundingClientRect() { return { left: 0, top: 0 }; } },
@@ -20024,7 +20028,9 @@ const BADI_SELFTEST = (() => {
       const menu = new BadiContextMenu(chart, alerts);
       const items = menu._buildItems({ x: 0, y: 0, price: 10, target: null });
       assertTrue(items.some(i => i.id === 'add-alert'));
-      assertTrue(items.some(i => i.id === 'alerts-sub'));
+      // v2.46.1: the "Alerts (N)" submenu item is GONE (user report).
+      assertTrue(!items.some(i => i.id === 'alerts-sub'), 'no alerts submenu');
+      assertTrue(!items.some(i => i.submenu && i.submenu.length), 'no hover submenu cards');
       return true;
     });
   }
