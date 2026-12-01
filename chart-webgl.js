@@ -1,5 +1,20 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.42.0 — VELA SCALE (chart-webgl.js)
+ * BADI-CHARTS-V2 v2.43.0 — H-ONLY PAN (chart-webgl.js)
+ *
+ * v2.43.0 — H-ONLY PAN + ROUNDED TAGS (this release):
+ *   • PLOT DRAG IS HORIZONTAL ONLY (user: "السحب في الشارت يكون يمين ويسار
+ *     بحرية فقط وليس كل الاتجاهات"): the v2.41.1 vertical pan component is
+ *     removed — mouse + one-finger touch drag the plot RIGHT/LEFT freely,
+ *     never up/down; no vertical flick coast. Vertical belongs to the PRICE
+ *     AXIS alone: drag = vertical zoom (v2.42.0 Vela scale), double-click =
+ *     reset to auto-fit (KEPT — user explicitly wants the dbl-click reset:
+ *     "النقر المزدوج يعيد ضبط الشارت وتلغى تلك الميزة"). Nothing changes
+ *     the vertical scale unless the price strip is dragged.
+ *   • AXIS TAG CARDS ARE ROUNDED (user: "العداد الزمني وبطاقته حسنه ... لا
+ *     تضع حوافها حادة"): the bar-close countdown tag AND the current-price
+ *     tag render with r=4 rounded corners (TradingView-style) instead of
+ *     sharp fillRect edges. uiFillRect grew an optional radius; the text
+ *     replay + the direct-2D fallback paths draw the rounded path.
  *
  * v2.42.0 — VELA SCALE: the price-axis drag now matches the LIVE Vela
  *   platform (behavior verified empirically on vela.luxalgo.com by dragging
@@ -498,7 +513,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.42.0';
+const VERSION = '2.43.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1585,6 +1600,26 @@ function _cssColor(c) {
   return 'rgba(' + r + ',' + g + ',' + b + ',' + a.toFixed(3) + ')';
 }
 
+// v2.43.0: rounded-corner PATH for plain 2D contexts — the fallback branch
+// when a drawing site runs without the GLCtx wrapper (and the text-replay
+// renderer). Mirrors the TradingChart._roundRect() helper so the axis tag
+// cards (current-price + bar-close countdown) render identically rounded
+// in both paths (user: "لا تضع حوافها حادة" — no sharp edges).
+function _plainRoundPath(nc, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  nc.beginPath();
+  nc.moveTo(x + r, y);
+  nc.lineTo(x + w - r, y);
+  nc.quadraticCurveTo(x + w, y, x + w, y + r);
+  nc.lineTo(x + w, y + h - r);
+  nc.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  nc.lineTo(x + r, y + h);
+  nc.quadraticCurveTo(x, y + h, x, y + h - r);
+  nc.lineTo(x, y + r);
+  nc.quadraticCurveTo(x, y, x + r, y);
+  nc.closePath();
+}
+
 class GLCtx {
   constructor(backend, canvas, nativeCtx) {
     this.backend = backend || null;
@@ -2199,11 +2234,16 @@ class GLCtx {
   // own text on top of the rect. Used by the current-price tag and the
   // crosshair price/time tag cards — the colored cards that slide over
   // axis numbers. Background panels (axisBg etc.) stay on the GPU layer.
-  uiFillRect(x, y, w, h) {
-    if (!this.backend) { this._nc.fillRect(x, y, w, h); return; }
+  uiFillRect(x, y, w, h, r) {
+    if (!this.backend) {
+      // v2.43.0: optional corner radius on the direct-2D fallback path too.
+      if (r > 0) { _plainRoundPath(this._nc, x, y, w, h, r); this._nc.fill(); }
+      else this._nc.fillRect(x, y, w, h);
+      return;
+    }
     const col = this._fillGrad ? this._fillGrad.cssColor() : _cssColor(this._fillCol);
     this._textQ.push({
-      uiRect: [x, y, w, h],
+      uiRect: [x, y, w, h], r: r || 0,
       m: this._m.slice(),
       clip: this._clip ? { x: this._clip.x, y: this._clip.y, w: this._clip.w, h: this._clip.h } : null,
       alpha: this._alpha, color: col
@@ -2300,8 +2340,15 @@ class GLCtx {
         if (op.uiRect) {
           // v2.29.0: UI-layer rect — paints in the ordered text stream so it
           // covers earlier axis digits (cards) and sits under later text.
+          // v2.43.0: optional corner radius — the axis tag cards render
+          // rounded (TradingView-style), never sharp-edged.
           nc.fillStyle = op.color;
-          nc.fillRect(op.uiRect[0], op.uiRect[1], op.uiRect[2], op.uiRect[3]);
+          if (op.r > 0) {
+            _plainRoundPath(nc, op.uiRect[0], op.uiRect[1], op.uiRect[2], op.uiRect[3], op.r);
+            nc.fill();
+          } else {
+            nc.fillRect(op.uiRect[0], op.uiRect[1], op.uiRect[2], op.uiRect[3]);
+          }
           nc.restore();
           continue;
         }
@@ -5703,12 +5750,9 @@ class TradingChart {
       this.rightOffset = this.touchStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
-      // v2.41.1 FREE PAN: vertical component — the candles follow the
-      // finger up/down from their place (Vela-style free movement).
-      const dyT = y - this.touchStartY;
-      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
-      const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
-      if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
+      // v2.43.0: vertical pan REMOVED from the plot (user: drag in the chart
+      // is right/left ONLY). Vertical belongs to the price axis: drag =
+      // zoom, double-click = reset. One-finger touch pans horizontally.
       // v2.4.0+: Track velocity for momentum scrolling (touch)
       const now = performance.now();
       const dt = now - this._lastPanTime;
@@ -5719,11 +5763,7 @@ class TradingChart {
         if (this._panVelocity > this._momentumMaxVelocity) this._panVelocity = this._momentumMaxVelocity;
         if (this._panVelocity < -this._momentumMaxVelocity) this._panVelocity = -this._momentumMaxVelocity;
       }
-      // v2.41.1 FREE PAN: track the pointer y — release velocity comes from
-      // this sample ring (_vReleaseVel), not from per-event EMA.
-      this._vTrack(y);
       this._lastPanX = x;
-      this._lastPanY = y;
       this._lastPanTime = now;
       if (this.inChartArea(x, y)) {
         const idx = this.xToIndex(x);
@@ -6034,14 +6074,10 @@ class TradingChart {
       this.rightOffset = this.dragStartRightOffset - barsMoved;
       this.constrainRightOffset();
       this.autoScale();
-      // v2.41.1 FREE PAN: vertical component — dragging up/down in the plot
-      // MOVES the candles up/down from their place (Vela-style 2D pan). The
-      // vertical engages after 3px so a pure horizontal pan never freezes
-      // auto-fit; a diagonal drag pans both axes at once.
-      const dyT = y - (this.dragStartY === undefined ? y : this.dragStartY);
-      if (!this._panVOn && Math.abs(dyT) > 3) this._panVOn = true;
-      const dMove = y - (this._lastPanY === undefined ? y : this._lastPanY);
-      if (this._panVOn) this._vPanShift(this._panVTgt, dMove);
+      // v2.43.0: vertical pan REMOVED from the plot (user: drag in the chart
+      // is right/left ONLY). Vertical belongs to the price axis: drag =
+      // vertical zoom (Vela scale), double-click = reset. A horizontal pan
+      // never touches the price range, so auto-fit stays intact.
       // v2.4.0+: Track velocity for momentum scrolling
       const now = performance.now();
       const dt = now - this._lastPanTime;
@@ -6053,11 +6089,7 @@ class TradingChart {
         if (this._panVelocity > this._momentumMaxVelocity) this._panVelocity = this._momentumMaxVelocity;
         if (this._panVelocity < -this._momentumMaxVelocity) this._panVelocity = -this._momentumMaxVelocity;
       }
-      // v2.41.1 FREE PAN: track the pointer y — release velocity comes from
-      // this sample ring (_vReleaseVel), not from per-event EMA.
-      this._vTrack(y);
       this._lastPanX = x;
-      this._lastPanY = y;
       this._lastPanTime = now;
     } else if (this.currentDrawing) {
       this.updateCurrentDrawing(x, y);
@@ -6664,15 +6696,9 @@ class TradingChart {
         this.isDragging = true;
         this.dragStartX = x;
         this.dragStartRightOffset = this.rightOffset;
+        // v2.43.0: the plot drag is HORIZONTAL only — no vertical state to
+        // remember (the price axis owns vertical: drag = zoom, dbl-cl = reset).
         this._cancelZoomAnim();
-        // v2.41.1 FREE PAN: remember the press point + the pane scale under
-        // the cursor (main or indicator pane) — the drag pans BOTH axes.
-        this.dragStartY = y;
-        this._panVOn = false;
-        this._panVTgt = this._scaleTargetAt(x, y);
-        this._lastPanY = y;
-        this._vPanVel = 0;
-        this._vPanSamples = null;
       } else {
         this.deselectDrawing();
       }
@@ -6772,14 +6798,8 @@ class TradingChart {
       if (this._shouldStartMomentum(this.dragStartX)) {
         this._momentum = { velocity: this._panVelocity, lastTime: performance.now() };
       }
-      // v2.41.1 FREE PAN: a vertical flick coasts too (no edge-zone rule —
-      // vertical repositioning is precise; only a real flick keeps moving).
-      const fv = this._vReleaseVel();   // v2.41.1 FREE PAN: window velocity
-      if (this._panVOn && Math.abs(fv) > this._vMomentumFastVelocity) {
-        this._lastVTgt = this._panVTgt;
-        this._vMomentum = { velocity: fv, lastTime: performance.now() };
-      }
-      this._panVOn = false;
+      // v2.43.0: vertical flick coast REMOVED — the plot never pans
+      // vertically anymore, so there is nothing vertical to coast.
       this._panVelocity = 0;
       this._lastPanTime = 0;
     }
@@ -12319,8 +12339,8 @@ class TradingChart {
     // it slid over their rows (user: "the numbers should go UNDER the card").
     // uiFillRect queues the opaque rect into the SAME ordered text replay:
     // digits first, card rect above them (covering them), card text on top.
-    if (ctx.uiFillRect) ctx.uiFillRect(this.chartRight, clampedY, stripW, 18);
-    else ctx.fillRect(this.chartRight, clampedY, stripW, 18);
+    if (ctx.uiFillRect) ctx.uiFillRect(this.chartRight, clampedY, stripW, 18, 4);
+    else { _plainRoundPath(ctx, this.chartRight, clampedY, stripW, 18, 4); ctx.fill(); }
     ctx.fillStyle = this.theme.textBright;
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     ctx.fillText(txt, this.W - 6, clampedY + 9);
@@ -12343,8 +12363,8 @@ class TradingChart {
         // the neutral card with that text color (per-color readability).
         const cdUser = this._countdown && this._countdown.color;
         ctx.fillStyle = cdUser ? (this.theme.cardBg || '#1e222d') : color;
-        if (ctx.uiFillRect) ctx.uiFillRect(this.chartRight, cdY, stripW, 18);
-        else ctx.fillRect(this.chartRight, cdY, stripW, 18);
+        if (ctx.uiFillRect) ctx.uiFillRect(this.chartRight, cdY, stripW, 18, 4);
+        else { _plainRoundPath(ctx, this.chartRight, cdY, stripW, 18, 4); ctx.fill(); }
         ctx.fillStyle = cdUser || this.theme.textBright;
         ctx.font = '11px -apple-system, Segoe UI, Roboto, sans-serif';
         ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
