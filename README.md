@@ -27,13 +27,43 @@ chart.getPerformanceInfo();           // { mode, effective, dpr, renderScale, we
 
 What the light profile does:
 
-- **DPR capped at 1.5** instead of 2/3 — up to 4× fewer pixels per frame on phone screens (override: `perf: { dprCap: 1.75 }`).
+- **DPR capped at 2.0** instead of 2/3 (v2.51.0, was 1.5 — 1.5 read as "blurry" on DPR-3 screens) — still 2.25× fewer pixels than uncapped (override: `perf: { dprCap: 1.75 }`).
 - **Lean GL context**: `antialias:false` (every primitive is a filled quad — MSAA buys nothing on mobile GPUs) and `alpha:false` when the theme background is opaque (no per-pixel page blending).
-- **Dynamic gesture resolution**: while you drag / flick / zoom, the bitmaps raster at a reduced scale (default ×0.65) and snap back to **full resolution the instant the gesture ends** — the Google-Maps trick.
-- **Adaptive tuning**: frame intervals are sampled during gestures; a device that cannot hold ~24ms drops a notch (→×0.4), a fast one climbs back (→×1.0). Disable with `perf: { adaptive: false }`.
+- **Dynamic gesture resolution**: while you drag / flick / zoom, the bitmaps raster at a reduced scale (default ×0.75) and snap back to **full resolution the instant the gesture ends** — the Google-Maps trick. v2.51.0: the gesture bitmap **never drops below 1 device pixel per CSS pixel** (`_bitmapDpr()` floor) — the old 1.5 × 0.4 = 0.6× raster made 1-CSS-px wicks sub-pixel quads that vanished under `antialias:false` and blurred everything to mush.
+- **Adaptive tuning**: frame intervals are sampled during gestures; a device that cannot hold ~30ms drops a notch (floor ×0.55, v2.51.0), a fast one climbs back (→×1.0). Disable with `perf: { adaptive: false }`.
 - Wrapped app with no WebView marker? Set `window.__BADICHARTS_APP__ = true` before constructing the chart.
 
 Fine-tuning: `perf: { dprCap, interactionScale, adaptive }` — works on both engines (chart-webgl.js and chart.js).
+
+### React / StrictMode integration (v2.51.0)
+
+The chart is now safe to embed in React out of the box:
+
+1. **One canvas = one live chart.** Constructing `BadiCharts` on a canvas that already hosts a live instance auto-destroys the old one first. React StrictMode double-mounts effects (mount → cleanup → mount) used to stack two render loops + two GL backends on one canvas — the "completely broken, ghosting, vanishing candles" report. The guard removes that class of failure.
+2. **Detached-canvas pause.** If the host removes the `<canvas>` from the DOM (re-render, route swap), the chart pauses rendering (one console hint) and repaints the moment it is reattached — no zombie loops burning frames off-screen.
+3. **Use a stable ref + cleanup anyway** — this is the correct React pattern:
+
+```jsx
+function Chart({ candles }) {
+  const ref = React.useRef(null);                 // stable element across renders
+  const chartRef = React.useRef(null);
+  React.useEffect(() => {
+    const chart = new BadiCharts(ref.current, {
+      perf: { mode: 'auto' },                     // or 'quality' / 'speed'
+      symbol: { label: 'BTCUSDT', priceScale: 100, decimals: 2 },
+      timeframe: { label: '1H', ms: 3600000 }
+    });
+    chart.setData(candles);
+    chart.start();
+    chartRef.current = chart;
+    return () => chart.destroy();                 // StrictMode-safe cleanup
+  }, []);
+  React.useEffect(() => { chartRef.current && chartRef.current.setData(candles); }, [candles]);
+  return <canvas ref={ref} style={{ width: '100%', height: '100%', display: 'block' }} />;
+}
+```
+
+4. **Never scale the chart container with CSS `transform`** (`scale()`/`zoom`) — the bitmap stays at its layout resolution and CSS stretching reads as blur. Size the container with layout (flex/grid/width/height), not transforms.
 
 ---
 

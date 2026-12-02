@@ -1,8 +1,13 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.50.0 — chart.js (Canvas-2D edition)
+ * BADI-CHARTS-V2 v2.51.0 — chart.js (Canvas-2D edition)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات (نسخة Canvas 2D).
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.51.0: إصلاح ضبابية/اختفاء الشموع داخل التطبيقات: دقة الصورة لم تعد
+ *   تهبط تحت 1.0 بكسل جهاز لكل بكسل CSS إطلاقًا، سقف DPR للوضع الخفيف
+ *   1.5 → 2.0، مقياس الإيماءة 0.65 → 0.75، أرضية الكيّافي 0.4 → 0.55،
+ *   + حارس React: مثيل واحد لكل canvas وإيقاف الرسم عند فصل الـcanvas
+ *   عن DOM (نفس إصلاحات chart-webgl.js).
  * v2.50.0: وضع خفيف داخل التطبيقات (WebView مثل تطبيق رايت): كشف تلقائي،
  *   تغطية DPR، ودقة ديناميكية أثناء التفاعل تعود كاملة فور التوقف —
  *   نفس نظام chart-webgl.js (light-in-apps mode — see chart-webgl.js).
@@ -132,7 +137,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.50.0';
+const VERSION = '2.51.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1230,25 +1235,45 @@ function _badiDetectRuntime() {
 
 class TradingChart {
   constructor(canvas, opts = {}) {
+    // v2.51.0 REACT GUARD (user report: "شغلتها داخل التطبيق صارت مخربة
+    // تماما"): ONE canvas hosts EXACTLY ONE live chart. React StrictMode
+    // double-mounts every effect, and a second instance built on the SAME
+    // canvas used to stack a second rAF loop on top of the first — two loops
+    // fighting over one bitmap reads as ghosting and vanishing candles. The
+    // stale instance is destroyed automatically before the new one claims
+    // the canvas (mirrors chart-webgl.js).
+    if (canvas && canvas.__badiChart && !canvas.__badiChart._destroyed &&
+        typeof canvas.__badiChart.destroy === 'function') {
+      try {
+        canvas.__badiChart.destroy();
+        if (typeof console !== 'undefined' && console.info) {
+          console.info('[BadiCharts] previous chart instance on this canvas was auto-destroyed (React StrictMode / double-mount guard)');
+        }
+      } catch (_) {}
+    }
+    try { if (canvas) canvas.__badiChart = this; } catch (_) {}
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     // v2.50.0: LIGHT-IN-APPS perf profile (mirrors chart-webgl.js — user
     // report: the chart is slower inside the رايت app WebView than in the
     // browser). opts.perf.mode: 'auto' (default — light when an in-app
     // WebView or a weak device is detected), 'quality' (always full),
-    // 'speed' (always light). Light profile = DPR capped at 1.5 plus a
-    // temporary lower render resolution while dragging/zooming that snaps
-    // back to full the moment the gesture ends.
+    // 'speed' (always light). Light profile = DPR capped at 2.0 (v2.51.0,
+    // was 1.5 — the user found the app TOO blurry at rest) plus a temporary
+    // lower render resolution while dragging/zooming that snaps back to full
+    // the moment the gesture ends. v2.51.0: the bitmap NEVER drops below 1
+    // device pixel per CSS pixel (_bitmapDpr floor) — sub-1× rasters melted
+    // the candles.
     const _perfOpts = (opts && opts.perf && typeof opts.perf === 'object') ? opts.perf : {};
     this._runtimeInfo = _badiDetectRuntime();
     this._perfModeSetting = (_perfOpts.mode === 'quality' || _perfOpts.mode === 'speed') ? _perfOpts.mode : 'auto';
     this._perfSpeed = (this._perfModeSetting === 'speed') ||
       (this._perfModeSetting === 'auto' && (this._runtimeInfo.webview || this._runtimeInfo.weak));
     this._dprCapUser = (typeof _perfOpts.dprCap === 'number' && _perfOpts.dprCap > 0) ? _perfOpts.dprCap : 0;
-    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);   // 0 = engine default (mobile 2 / desktop 3)
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 2.0 : 0);   // v2.51.0: was 1.5 — 0 = engine default (mobile 2 / desktop 3)
     this._interactionScaleUser = (typeof _perfOpts.interactionScale === 'number' && _perfOpts.interactionScale > 0.3 && _perfOpts.interactionScale <= 1)
       ? _perfOpts.interactionScale : 0;
-    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.75) : 1;   // v2.51.0: was 0.65
     this._adaptiveScale = _perfOpts.adaptive !== false;
     this._adaptScale = this._interactionScale;
     this._renderScale = 1;         // 1 = idle (full); < 1 while a gesture runs
@@ -2883,7 +2908,9 @@ class TradingChart {
       // v2.50.0: the BITMAP dpr — the cap above times the gesture render
       // scale. Idle = dpr; a drag/flick/zoom in speed mode rasterizes fewer
       // device pixels per frame and snaps back to full on release.
-      const bd = dpr * (this._renderScale || 1);
+      // v2.51.0: FLOORED at 1.0 — never fewer device pixels than CSS pixels
+      // (the same floor _bitmapDpr() applies).
+      const bd = Math.max(1, dpr * (this._renderScale || 1));
       // v2.15.0 FIX (ResizeObserver FEEDBACK LOOP): when the canvas had no
       // CSS size, writing canvas.width changed its DISPLAY size (bitmaps
       // size a canvas without CSS), which fired the observer again, which
@@ -7738,7 +7765,15 @@ class TradingChart {
   // this.dpr; while a drag/zoom gesture runs in speed mode it is multiplied
   // by _renderScale (< 1) so the rasterizer fills fewer pixels per frame —
   // slightly softer while moving, pixel-perfect at rest.
-  _bitmapDpr() { return this.dpr * (this._renderScale || 1); }
+  // v2.51.0 FIX (user: "الشموع تصبح مضببة لاقصى درجة تختفي" inside رايت):
+  // dpr × scale could sink BELOW 1 device pixel per CSS pixel (1.5 × 0.4 =
+  // 0.6×) — thin candles rasterized to sub-pixel slivers and vanished while
+  // the whole frame CSS-stretched into extreme blur. The bitmap NEVER goes
+  // below 1.0 now. Mirrors chart-webgl.js.
+  _bitmapDpr() {
+    const bd = this.dpr * (this._renderScale || 1);
+    return bd < 1 ? 1 : bd;
+  }
   // True while ANY continuous gesture owns the view (pan drag + flick
   // coasts, zoom glides, drawing/pane/axis drags, pinch). Hover moves are
   // deliberately NOT included — the crosshair must stay razor sharp.
@@ -7776,8 +7811,11 @@ class TradingChart {
     this._needsRender = true;
   }
   // v2.50.0: adaptive gesture resolution — while a gesture runs, watch the
-  // achieved frame interval; a device that cannot hold ~24ms drops a notch
-  // (0.65 → 0.55 → … → 0.4), a fast one climbs back toward 1.0.
+  // achieved frame interval; a device that cannot hold ~30ms drops a notch
+  // (0.75 → 0.65 → … → 0.55), a fast one climbs back toward 1.0. Sampled
+  // only while interacting. v2.51.0: floor 0.55 (was 0.4), drop trigger
+  // 30ms (was 24ms) — a React host re-render or a GC pause is NOT a reason
+  // to melt the resolution (mirrors chart-webgl.js).
   _adaptTick(now, ia) {
     if (!this._adaptiveScale) return;
     if (!ia) { this._adaptLastT = 0; this._adaptWin.length = 0; return; }
@@ -7792,7 +7830,7 @@ class TradingChart {
     for (let i = 0; i < this._adaptWin.length; i++) sum += this._adaptWin[i];
     const avg = sum / this._adaptWin.length;
     this._adaptWin.length = 0;
-    if (avg > 24 && this._adaptScale > 0.4) this._adaptScale = Math.max(0.4, Math.round((this._adaptScale - 0.1) * 100) / 100);
+    if (avg > 30 && this._adaptScale > 0.55) this._adaptScale = Math.max(0.55, Math.round((this._adaptScale - 0.1) * 100) / 100);
     else if (avg < 13 && this._adaptScale < 1) this._adaptScale = Math.min(1, Math.round((this._adaptScale + 0.05) * 100) / 100);
   }
   // Re-read devicePixelRatio under the CURRENT cap and re-raster.
@@ -7809,8 +7847,8 @@ class TradingChart {
     this._perfModeSetting = mode;
     this._perfSpeed = (mode === 'speed') ||
       (mode === 'auto' && !!(this._runtimeInfo && (this._runtimeInfo.webview || this._runtimeInfo.weak)));
-    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);
-    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 2.0 : 0);   // v2.51.0: was 1.5
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.75) : 1;   // v2.51.0: was 0.65
     this._adaptScale = this._interactionScale;
     if (!this._perfSpeed && this._renderScale !== 1) this._applyRenderScale(1);
     this._recalcDpr();
@@ -11931,6 +11969,19 @@ class TradingChart {
       this.rafId = requestAnimationFrame(loop);
       // Pause when tab is hidden
       if (document.hidden) return;
+      // v2.51.0 REACT GUARD: a canvas removed from the DOM (React re-render,
+      // StrictMode remount, route swap) must not keep burning frames into a
+      // detached bitmap — and must resume + repaint when it comes back.
+      if (!this.canvas.isConnected) {
+        if (!this._detachedWarned) {
+          this._detachedWarned = true;
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[BadiCharts] the canvas is detached from the DOM — rendering paused. In React keep the <canvas> on a stable ref and call chart.destroy() in the effect cleanup.');
+          }
+        }
+        return;
+      }
+      if (this._detachedWarned) { this._detachedWarned = false; this._needsRender = true; }
       // Apply momentum scrolling (inertia) — runs every frame regardless
       this._applyMomentum(now);
       this._vApplyMomentum(now);   // v2.41.1 FREE PAN: vertical inertia too
@@ -12029,6 +12080,8 @@ class TradingChart {
     if (this._indCache2) this._indCache2.clear();
     this.markers = [];
     this._destroyed = true;
+    // v2.51.0: release the canvas slot — a future instance may claim it.
+    try { if (this.canvas && this.canvas.__badiChart === this) this.canvas.__badiChart = null; } catch (_) {}
   }
   // v2.49.0: Decide whether the just-ended pan should coast (inertia) or stop
   // dead. The check is VELOCITY-ONLY (user: "مثل التي على الجوانب ... عندما

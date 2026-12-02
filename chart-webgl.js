@@ -1,8 +1,15 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.50.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
+ * BADI-CHARTS-V2 v2.51.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات.
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.51.0: إصلاح ضبابية/اختفاء الشموع داخل التطبيقات (بلاغ: "الشموع تصبح
+ *   مضببة لاقصى درجة تختفي" عند السحب/الزوم داخل رايت): دقة الصورة لم تعد
+ *   تهبط تحت 1.0 بكسل جهاز لكل بكسل CSS إطلاقًا (كانت 1.5×0.4 = 0.6× →
+ *   فتيلة الشمعة أضيق من بكسل GPU فتختفي مع antialias:false)، سقف DPR
+ *   للوضع الخفيف 1.5 → 2.0، مقياس الإيماءة 0.65 → 0.75، أرضية الكيّافي
+ *   0.4 → 0.55 وعتبة الإسقاط أعلى، + حارس React: مثيل واحد لكل canvas
+ *   (StrictMode double-mount) وإيقاف الرسم عند فصل الـcanvas عن DOM.
  * v2.50.0: وضع خفيف داخل التطبيقات (WebView مثل تطبيق رايت): كشف تلقائي،
  *   تغطية DPR، سياق WebGL بلا antialias/alpha، ودقة ديناميكية أثناء
  *   التفاعل تعود كاملة فور التوقف — والمحرك يبقى WebGL (light-in-apps).
@@ -116,7 +123,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.50.0';
+const VERSION = '2.51.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3046,6 +3053,24 @@ class PriceScale {
 /* ============================ MAIN CHART CLASS ============================= */
 class TradingChart {
   constructor(canvas, opts = {}) {
+    // v2.51.0 REACT GUARD (user report: "شغلتها داخل التطبيق صارت مخربة
+    // تماما... الشموع تصبح مضببة لاقصى درجة تختفي"): ONE canvas hosts
+    // EXACTLY ONE live chart. React StrictMode double-mounts every effect
+    // (mount → cleanup → mount), and a second instance built on the SAME
+    // canvas used to stack a second rAF loop + a second GL backend on top
+    // of the first — two loops fighting over one bitmap reads as ghosting,
+    // smearing and vanishing candles. The stale instance is destroyed
+    // automatically before the new one claims the canvas.
+    if (canvas && canvas.__badiChart && !canvas.__badiChart._destroyed &&
+        typeof canvas.__badiChart.destroy === 'function') {
+      try {
+        canvas.__badiChart.destroy();
+        if (typeof console !== 'undefined' && console.info) {
+          console.info('[BadiCharts] previous chart instance on this canvas was auto-destroyed (React StrictMode / double-mount guard)');
+        }
+      } catch (_) {}
+    }
+    try { if (canvas) canvas.__badiChart = this; } catch (_) {}
     this.canvas = canvas;
     // v2.38.0: keep the original opts so the performance core / alerts /
     // context menu can boot lazily with the integrator's configuration
@@ -3058,19 +3083,23 @@ class TradingChart {
     //                        device is detected; full quality in browsers
     //   'quality'        — always full quality (the classic behavior)
     //   'speed'          — always light
-    // Light profile = DPR capped at 1.5, GL context without antialias/alpha
-    // (when the bg is opaque), and a temporary lower render resolution while
+    // Light profile = DPR capped at 2.0 (v2.51.0, was 1.5 — the user found
+    // the app TOO blurry at rest), GL context without antialias/alpha (when
+    // the bg is opaque), and a temporary lower render resolution while
     // dragging/zooming that snaps back to full the moment the gesture ends.
+    // v2.51.0: the gesture bitmap NEVER drops below 1 device pixel per CSS
+    // pixel (_bitmapDpr floor) — the old 1.5 × 0.4 = 0.6× raster made every
+    // 1-CSS-px wick a sub-pixel quad that vanished under antialias:false.
     const _perfOpts = (opts && opts.perf && typeof opts.perf === 'object') ? opts.perf : {};
     this._runtimeInfo = _badiDetectRuntime();
     this._perfModeSetting = (_perfOpts.mode === 'quality' || _perfOpts.mode === 'speed') ? _perfOpts.mode : 'auto';
     this._perfSpeed = (this._perfModeSetting === 'speed') ||
       (this._perfModeSetting === 'auto' && (this._runtimeInfo.webview || this._runtimeInfo.weak));
     this._dprCapUser = (typeof _perfOpts.dprCap === 'number' && _perfOpts.dprCap > 0) ? _perfOpts.dprCap : 0;
-    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);   // 0 = engine default (mobile 2 / desktop 3)
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 2.0 : 0);   // v2.51.0: was 1.5 — 0 = engine default (mobile 2 / desktop 3)
     this._interactionScaleUser = (typeof _perfOpts.interactionScale === 'number' && _perfOpts.interactionScale > 0.3 && _perfOpts.interactionScale <= 1)
       ? _perfOpts.interactionScale : 0;
-    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.75) : 1;   // v2.51.0: was 0.65
     this._adaptiveScale = _perfOpts.adaptive !== false;   // auto-tune during gestures
     this._adaptScale = this._interactionScale;
     this._renderScale = 1;         // 1 = idle (full); < 1 while a gesture runs
@@ -4752,7 +4781,9 @@ class TradingChart {
       // v2.50.0: the BITMAP dpr — the cap above times the gesture render
       // scale. Idle = dpr; a drag/flick/zoom in speed mode rasterizes fewer
       // device pixels per frame and snaps back to full on release.
-      const bd = dpr * (this._renderScale || 1);
+      // v2.51.0: FLOORED at 1.0 — never fewer device pixels than CSS pixels
+      // (the same floor _bitmapDpr() applies; see it for the full rationale).
+      const bd = Math.max(1, dpr * (this._renderScale || 1));
       // v2.15.0 FIX (ResizeObserver FEEDBACK LOOP): when the canvas had no
       // CSS size, writing canvas.width changed its DISPLAY size (bitmaps
       // size a canvas without CSS), which fired the observer again, which
@@ -9768,7 +9799,20 @@ class TradingChart {
   // this.dpr; while a drag/zoom gesture runs in speed mode it is multiplied
   // by _renderScale (< 1) so the GPU fills fewer pixels per frame — the
   // Google-Maps trick: slightly softer while moving, pixel-perfect at rest.
-  _bitmapDpr() { return this.dpr * (this._renderScale || 1); }
+  // v2.51.0 FIX (user: "الشموع تصبح مضببة لاقصى درجة تختفي" inside رايت):
+  // dpr × scale could sink BELOW 1 device pixel per CSS pixel (1.5 × 0.4 =
+  // 0.6×). Every 1-CSS-px wick then rasterizes to a 0.6-device-px quad that
+  // — with the lean antialias:false context — can miss EVERY pixel center
+  // and disappear outright, while the whole frame CSS-stretches into extreme
+  // blur. The bitmap NEVER goes below 1.0 now (this also fixes genuinely
+  // sub-1× DPR setups, e.g. a browser zoomed out, where thin wicks had the
+  // same vanishing problem in quality mode). Savings on real phones are
+  // untouched: idle 2.0 → gesture max(1, 2.0 × 0.75) = 1.5 = 44% fewer
+  // pixels while a gesture runs, and adaptive can still trim to 0.55.
+  _bitmapDpr() {
+    const bd = this.dpr * (this._renderScale || 1);
+    return bd < 1 ? 1 : bd;
+  }
   // True while ANY continuous gesture owns the view (pan drag + flick
   // coasts, zoom glides, drawing/pane/axis drags, pinch). Hover moves are
   // deliberately NOT included — the crosshair must stay razor sharp.
@@ -9808,10 +9852,14 @@ class TradingChart {
     this._needsRender = true;
   }
   // v2.50.0: adaptive gesture resolution — while a gesture runs, watch the
-  // achieved frame interval; a device that cannot hold ~24ms drops a notch
-  // (0.65 → 0.55 → … → 0.4), a fast one climbs back toward 1.0. Sampled only
-  // while interacting, so vsync-capped 16.7ms intervals (perfectly smooth)
-  // leave the scale where the profile set it.
+  // achieved frame interval; a device that cannot hold ~30ms drops a notch
+  // (0.75 → 0.65 → … → 0.55), a fast one climbs back toward 1.0. Sampled
+  // only while interacting, so vsync-capped 16.7ms intervals (perfectly
+  // smooth) leave the scale where the profile set it. v2.51.0: the floor is
+  // 0.55 (was 0.4) and the drop trigger is 30ms (was 24ms) — a React host
+  // re-render or a GC pause is NOT a reason to melt the resolution; with
+  // the _bitmapDpr() ≥ 1 floor this now only trims the LAST bit of headroom
+  // (e.g. 2.0 × 0.55 = 1.1 device px) instead of destroying the image.
   _adaptTick(now, ia) {
     if (!this._adaptiveScale) return;
     if (!ia) { this._adaptLastT = 0; this._adaptWin.length = 0; return; }
@@ -9826,7 +9874,7 @@ class TradingChart {
     for (let i = 0; i < this._adaptWin.length; i++) sum += this._adaptWin[i];
     const avg = sum / this._adaptWin.length;
     this._adaptWin.length = 0;
-    if (avg > 24 && this._adaptScale > 0.4) this._adaptScale = Math.max(0.4, Math.round((this._adaptScale - 0.1) * 100) / 100);
+    if (avg > 30 && this._adaptScale > 0.55) this._adaptScale = Math.max(0.55, Math.round((this._adaptScale - 0.1) * 100) / 100);
     else if (avg < 13 && this._adaptScale < 1) this._adaptScale = Math.min(1, Math.round((this._adaptScale + 0.05) * 100) / 100);
   }
   // Re-read devicePixelRatio under the CURRENT cap and re-raster (used by
@@ -9845,8 +9893,8 @@ class TradingChart {
     this._perfModeSetting = mode;
     this._perfSpeed = (mode === 'speed') ||
       (mode === 'auto' && !!(this._runtimeInfo && (this._runtimeInfo.webview || this._runtimeInfo.weak)));
-    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);
-    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 2.0 : 0);   // v2.51.0: was 1.5
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.75) : 1;   // v2.51.0: was 0.65
     this._adaptScale = this._interactionScale;
     if (!this._perfSpeed && this._renderScale !== 1) this._applyRenderScale(1);
     this._recalcDpr();
@@ -14196,6 +14244,21 @@ class TradingChart {
       this.rafId = requestAnimationFrame(loop);
       // Pause when tab is hidden
       if (document.hidden) return;
+      // v2.51.0 REACT GUARD: a canvas removed from the DOM (React re-render,
+      // StrictMode remount, route swap) must not keep burning frames into a
+      // detached bitmap — and must resume + repaint the instant it comes
+      // back. Without this, a host app that swaps the canvas node kept a
+      // zombie chart painting off-screen while the visible one went stale.
+      if (!this.canvas.isConnected) {
+        if (!this._detachedWarned) {
+          this._detachedWarned = true;
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[BadiCharts] the canvas is detached from the DOM — rendering paused. In React keep the <canvas> on a stable ref and call chart.destroy() in the effect cleanup.');
+          }
+        }
+        return;
+      }
+      if (this._detachedWarned) { this._detachedWarned = false; this._needsRender = true; }
       // Apply momentum scrolling (inertia) — runs every frame regardless
       this._applyMomentum(now);
       this._vApplyMomentum(now);   // v2.41.1 FREE PAN: vertical inertia too
@@ -14302,6 +14365,8 @@ class TradingChart {
     }
     this.markers = [];
     this._destroyed = true;
+    // v2.51.0: release the canvas slot — a future instance may claim it.
+    try { if (this.canvas && this.canvas.__badiChart === this) this.canvas.__badiChart = null; } catch (_) {}
   }
   // v2.49.0: Decide whether the just-ended pan should coast (inertia) or stop
   // dead. The check is VELOCITY-ONLY (user: "مثل التي على الجوانب ... عندما
@@ -20360,34 +20425,46 @@ TradingChart.prototype.getPerfMarkEntries = function () {
         cv.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:200px;';
         document.body.appendChild(cv);
         const ch = new TradingChart(cv, { perf: { mode: 'speed' } });
+        let ch2 = null, ch3 = null;
         try {
           eq(ch._perfModeSetting, 'speed');
           eq(ch._perfSpeed, true, 'speed profile active');
-          eq(ch._dprCap, 1.5, 'speed caps dpr at 1.5');
-          eq(ch._interactionScale, 0.65, 'default gesture scale');
+          eq(ch._dprCap, 2.0, 'speed caps dpr at 2.0 (v2.51.0)');
+          eq(ch._interactionScale, 0.75, 'default gesture scale (v2.51.0)');
           eq(ch._renderScale, 1, 'idle bitmap is full');
-          // gesture scale math: 0.65 lowers the bitmap, back to full at rest
-          ch._applyRenderScale(0.65);
-          eq(ch.canvas.width, Math.max(1, Math.floor(ch.W * ch.dpr * 0.65)), 'bitmap follows dpr × scale');
-          if (ch._glBackend) {
-            eq(ch._glBackend.glCanvas.width, ch.canvas.width, 'GL bitmap matches the overlay');
-            eq(ch._glBackend._leanAttrs, true, 'speed context has antialias OFF');
-            eq(ch._glBackend._opaqueAttrs, true, 'opaque default bg → alpha OFF');
-          }
+          // v2.51.0: the bitmap DPR is FLOORED at 1.0 — at this page's dpr 1
+          // a 0.4 gesture scale must NOT shrink the bitmap below one device
+          // pixel per CSS pixel (the v2.50 sub-pixel-wick vanish bug).
+          ch._applyRenderScale(0.4);
+          eq(ch._bitmapDpr(), 1, 'bitmap DPR floored at 1.0');
+          eq(ch.canvas.width, Math.floor(ch.W * 1), 'bitmap never below 1× at dpr 1');
           ch._applyRenderScale(1);
           eq(ch.canvas.width, Math.floor(ch.W * ch.dpr), 'full bitmap restored');
+          // v2.51.0: one canvas = one live chart (React StrictMode guard)
+          ch2 = new TradingChart(cv, { perf: { mode: 'speed' } });
+          eq(ch._destroyed, true, 're-construct auto-destroys the old instance');
+          eq(cv.__badiChart === ch2, true, 'new instance owns the canvas');
+          ch2.destroy();
+          eq(cv.__badiChart, null, 'destroy releases the canvas slot');
+          ch3 = new TradingChart(cv, { perf: { mode: 'speed' } });
+          if (ch3._glBackend) {
+            eq(ch3._glBackend.glCanvas.width, ch3.canvas.width, 'GL bitmap matches the overlay');
+            eq(ch3._glBackend._leanAttrs, true, 'speed context has antialias OFF');
+            eq(ch3._glBackend._opaqueAttrs, true, 'opaque default bg → alpha OFF');
+          }
           // live switch
-          ch.setPerformanceMode('quality');
-          eq(ch._perfSpeed, false, 'quality disables the light profile');
-          eq(ch._interactionScale, 1, 'no gesture downscale in quality');
-          ch.setPerformanceMode('nonsense');   // ignored
-          eq(ch._perfModeSetting, 'quality', 'invalid mode ignored');
-          const info = ch.getPerformanceInfo();
+          ch3.setPerformanceMode('quality');
+          eq(ch3._perfSpeed, false, 'quality disables the light profile');
+          eq(ch3._interactionScale, 1, 'no gesture downscale in quality');
+          ch3.setPerformanceMode('nonsense');   // ignored
+          eq(ch3._perfModeSetting, 'quality', 'invalid mode ignored');
+          const info = ch3.getPerformanceInfo();
           eq(info.effective, 'quality');
           eq(typeof info.webview, 'boolean');
           eq(typeof info.bitmapDpr, 'number');
         } finally {
           if (ch.destroy) ch.destroy();
+          if (ch3 && ch3.destroy) ch3.destroy();   // v2.51.0: clean up the guard-test instance too
           try { document.body.removeChild(cv); } catch (_) {}
         }
         return true;
@@ -20404,11 +20481,14 @@ TradingChart.prototype.getPerfMarkEntries = function () {
         try {
           let t = 1000;
           const step = function (gap) { t += gap; ch._adaptTick(t, true); };
-          eq(ch._adaptScale, 0.65, 'starts at the profile default');
+          eq(ch._adaptScale, 0.75, 'starts at the profile default (v2.51.0)');
           // the FIRST tick only arms the timer (no sample), so 13 ticks =
           // 12 gaps = one full evaluation window
-          for (let i = 0; i < 13; i++) step(30);   // ~33fps — one notch down
-          eq(ch._adaptScale, 0.55, 'slow frames drop the scale');
+          for (let i = 0; i < 13; i++) step(40);   // 25fps — one notch down (avg 40 > 30)
+          eq(ch._adaptScale, 0.65, 'slow frames drop the scale');
+          for (let i = 0; i < 13 * 4; i++) step(40);   // still slow → keeps dropping…
+          eq(ch._adaptScale, 0.55, 'v2.51.0 floor: never below 0.55');
+          ch._adaptTick(t, false); t += 100;   // FLUSH the window — leftover samples
           for (let i = 0; i < 13; i++) step(8);    // 125fps — climbs back
           eq(ch._adaptScale, 0.6, 'fast frames raise the scale');
           ch._adaptTick(t, false);                  // gesture ends → reset window
