@@ -1,11 +1,11 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.49.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
+ * BADI-CHARTS-V2 v2.50.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات.
  * Professional candlestick charting library — single file, zero dependencies.
  *
- * v2.49.0: قذفة سريعة في أي مكان بالشارت = انزلاق بالقصور الذاتي حسب سرعة
- *   الفارة (سحب عادي = توقف فوري) + هذا الدليل المختصر مكان سجل الإصدارات
- *   الكبير القديم (flick coast from anywhere, speed-following glide).
+ * v2.50.0: وضع خفيف داخل التطبيقات (WebView مثل تطبيق رايت): كشف تلقائي،
+ *   تغطية DPR، سياق WebGL بلا antialias/alpha، ودقة ديناميكية أثناء
+ *   التفاعل تعود كاملة فور التوقف — والمحرك يبقى WebGL (light-in-apps).
  *
  * التشغيل السريع / QUICK START
  * ---------------------------------------------------------------------------
@@ -89,6 +89,19 @@
  *   دورة الحياة start() · stop() · destroy()
  *   فحص ذاتي    BadiCharts.runSelfTest() → { pass, total, results }
  *
+ * الأداء داخل التطبيقات (WebView مثل تطبيق رايت) / PERF IN APPS
+ * ---------------------------------------------------------------------------
+ *   new BadiCharts(canvas, { perf: { mode: 'auto' } })       ← الافتراضي
+ *   'auto'    يكتشف WebView أو الجهاز الضعيف ويفعّل الوضع الخفيف تلقائياً:
+ *             تغطية DPR عند 1.5 (بدل 2/3)، سياق WebGL بلا antialias وopaque،
+ *             ودقة أقل أثناء السحب/الزوم تعود كاملة فور التوقف.
+ *   'quality' أقصى جودة دائماً (سلوك المتصفح) · 'speed' خفيف دائماً.
+ *   chart.setPerformanceMode('auto' | 'quality' | 'speed')   تبديل حي
+ *   chart.getPerformanceInfo() → mode · effective · renderScale · dpr …
+ *   تطبيق غير متصفح ولا يظهر في الـ UA؟ ضع قبل إنشاء الشارت:
+ *     window.__BADICHARTS_APP__ = true
+ *   تخصيص أدق: perf: { dprCap: 1.5, interactionScale: 0.65, adaptive: true }
+ *
  * التفاعل بالفارة / MOUSE MAP
  * ---------------------------------------------------------------------------
  *   سحب الشارت = تحريك • قذف سريعة = انزلاق بالقصور الذاتي على قدر سرعة
@@ -103,7 +116,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.49.0';
+const VERSION = '2.50.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -693,11 +706,20 @@ function _tessStrokes(pts, closed, lw, cap, join, miterLimit, dash, dashOff, col
 
 /* ---------------------------- GLBackend ---------------------------------- */
 // Owns the WebGL canvas + GPU programs + per-frame vertex pools.
-function createGLBackend(overlayCanvas) {
+// v2.50.0: `light` = { speed, opaqueBg } — the light-in-apps profile creates
+// the context LEAN: antialias OFF (every primitive this engine draws is a
+// filled quad/triangle-strip, so MSAA buys nothing and costs real fill rate
+// on mobile GPUs) and alpha OFF when the theme background is opaque (opaque
+// compositing skips per-pixel blending with the page behind the canvas).
+function createGLBackend(overlayCanvas, light) {
   try {
     if (typeof document === 'undefined') return null;
     const glCanvas = document.createElement('canvas');
     const attrs = { alpha: true, antialias: true, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+    if (light && light.speed) {
+      attrs.antialias = false;
+      if (light.opaqueBg) attrs.alpha = false;
+    }
     let gl = null;
     try { gl = glCanvas.getContext('webgl2', attrs) || null; } catch (_) { gl = null; }
     if (!gl) { try { gl = glCanvas.getContext('webgl', attrs) || glCanvas.getContext('experimental-webgl', attrs) || null; } catch (_) { gl = null; } }
@@ -709,10 +731,49 @@ function createGLBackend(overlayCanvas) {
       gl.drawArraysInstanced = function (mode, first, count, n) { ext.drawArraysInstancedANGLE(mode, first, count, n); };
       gl.vertexAttribDivisor = function (i, d) { ext.vertexAttribDivisorANGLE(i, d); };
     }
-    return new GLBackend(gl, glCanvas, overlayCanvas);
+    const be = new GLBackend(gl, glCanvas, overlayCanvas);
+    be._leanAttrs = !attrs.antialias;   // remembered for getPerformanceInfo()
+    be._opaqueAttrs = !attrs.alpha;
+    return be;
   } catch (_) {
     return null;
   }
+}
+
+/* ----------------- RUNTIME / LIGHT-MODE SENSE (v2.50.0) ------------------- */
+// Detect in-app WebViews (Android carries the "; wv)" token, an iOS
+// WKWebView UA has no "Safari/" marker, React-Native exposes a bridge, and
+// wrapped apps like رايت can opt in explicitly) plus weak devices (few
+// cores / little RAM). Used ONLY to resolve the default perf mode — 'auto'
+// becomes the light "speed" profile inside app shells, where the WebView
+// GPU is far weaker than a desktop browser. Never changes rendering math.
+function _badiDetectRuntime() {
+  const out = { webview: false, weak: false, ua: '' };
+  try {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    out.ua = ua;
+    const androidWV = /;\s*wv\)/.test(ua) ||
+      (/Android/.test(ua) && /AppleWebKit/.test(ua) && !/Chrome\/\d/.test(ua));
+    const iosWV = /iPhone|iPad|iPod/.test(ua) && !/Safari\//.test(ua);
+    const bridge = (typeof window !== 'undefined') &&
+      !!(window.ReactNativeWebView || window.__BADICHARTS_APP__ === true);
+    out.webview = androidWV || iosWV || !!bridge;
+  } catch (_) {}
+  try {
+    const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 0;
+    const mem = (typeof navigator !== 'undefined' && navigator.deviceMemory) || 0;
+    out.weak = (cores > 0 && cores <= 4) || (mem > 0 && mem <= 3);
+  } catch (_) {}
+  return out;
+}
+// Is a CSS color fully opaque? alpha === 1 → the GL canvas may composite
+// opaque (skips blending with the page). Unknown formats stay "translucent"
+// so a custom see-through theme never breaks.
+function _badiColorIsOpaque(css) {
+  try {
+    const c = parseColor(css);
+    return !!(c && c.length >= 4 && c[3] >= 0.999);
+  } catch (_) { return false; }
 }
 
 const _GL_VS_SOLID = [
@@ -2990,6 +3051,31 @@ class TradingChart {
     // context menu can boot lazily with the integrator's configuration
     // (opts.perf, opts.alerts, opts.contextMenu, opts.lang).
     this._badiOpts = opts;
+    // v2.50.0: LIGHT-IN-APPS perf profile (user report: the chart is slower
+    // inside the رايت app WebView than in the browser — and it must STAY on
+    // WebGL, no Canvas-2D downgrade). opts.perf.mode:
+    //   'auto' (default) — light profile when an in-app WebView or a weak
+    //                        device is detected; full quality in browsers
+    //   'quality'        — always full quality (the classic behavior)
+    //   'speed'          — always light
+    // Light profile = DPR capped at 1.5, GL context without antialias/alpha
+    // (when the bg is opaque), and a temporary lower render resolution while
+    // dragging/zooming that snaps back to full the moment the gesture ends.
+    const _perfOpts = (opts && opts.perf && typeof opts.perf === 'object') ? opts.perf : {};
+    this._runtimeInfo = _badiDetectRuntime();
+    this._perfModeSetting = (_perfOpts.mode === 'quality' || _perfOpts.mode === 'speed') ? _perfOpts.mode : 'auto';
+    this._perfSpeed = (this._perfModeSetting === 'speed') ||
+      (this._perfModeSetting === 'auto' && (this._runtimeInfo.webview || this._runtimeInfo.weak));
+    this._dprCapUser = (typeof _perfOpts.dprCap === 'number' && _perfOpts.dprCap > 0) ? _perfOpts.dprCap : 0;
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);   // 0 = engine default (mobile 2 / desktop 3)
+    this._interactionScaleUser = (typeof _perfOpts.interactionScale === 'number' && _perfOpts.interactionScale > 0.3 && _perfOpts.interactionScale <= 1)
+      ? _perfOpts.interactionScale : 0;
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._adaptiveScale = _perfOpts.adaptive !== false;   // auto-tune during gestures
+    this._adaptScale = this._interactionScale;
+    this._renderScale = 1;         // 1 = idle (full); < 1 while a gesture runs
+    this._adaptWin = [];
+    this._adaptLastT = 0;
     // v2.19.0: WEBGL EDITION — try to create the WebGL backend. The user's
     // canvas stays in place as a transparent TEXT overlay (crisp axis labels,
     // legend, crosshair); every geometry primitive (background, grid, candles,
@@ -2997,7 +3083,12 @@ class TradingChart {
     // it through GLCtx — a Canvas-2D-compatible command layer. With WebGL
     // unavailable, GLCtx forwards every call to the native 2D context and the
     // chart behaves exactly like the 2D edition (zero feature loss).
-    this._glBackend = (typeof createGLBackend === 'function') ? createGLBackend(canvas) : null;
+    this._glBackend = (typeof createGLBackend === 'function')
+      ? createGLBackend(canvas, {
+          speed: this._perfSpeed,
+          opaqueBg: this._perfSpeed && _badiColorIsOpaque((opts.theme && opts.theme.bg) || THEME.bg)
+        })
+      : null;
     const _ctx2d = canvas.getContext('2d');
     this.ctx = new GLCtx(this._glBackend, canvas, _ctx2d);
     // v2.25.0 FIX (RTL text scrambling): canvas fillText applies the Unicode
@@ -3032,7 +3123,7 @@ class TradingChart {
     } catch (_) {
       isMobileDevice = /Mobi|Android|iPhone/i.test(navigator.userAgent);
     }
-    this.dpr = Math.min(rawDpr, isMobileDevice ? 2 : 3);
+    this.dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (isMobileDevice ? 2 : 3));
 
     // v2.3.0+: Theme customization — merge user overrides into the global this.theme.
     // v2.5.0+: Theme is now PER-INSTANCE. Each chart gets its own copy of THEME
@@ -4657,7 +4748,11 @@ class TradingChart {
       // devicePixelRatio = 3 rendered (and cached every indicator bitmap)
       // at full 3×. The cap is applied again on every re-read.
       const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
-      const dpr = Math.min(rawDpr, this._isMobile ? 2 : 3);
+      const dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
+      // v2.50.0: the BITMAP dpr — the cap above times the gesture render
+      // scale. Idle = dpr; a drag/flick/zoom in speed mode rasterizes fewer
+      // device pixels per frame and snaps back to full on release.
+      const bd = dpr * (this._renderScale || 1);
       // v2.15.0 FIX (ResizeObserver FEEDBACK LOOP): when the canvas had no
       // CSS size, writing canvas.width changed its DISPLAY size (bitmaps
       // size a canvas without CSS), which fired the observer again, which
@@ -4674,15 +4769,15 @@ class TradingChart {
       // GL canvas position even on a true no-op: the host layout can move the
       // overlay canvas without changing its size (RTL margins, headers, flex).
       if (this._glBackend) {
-        if (this._glBackend.glCanvas.width !== Math.floor(w * dpr) ||
-            this._glBackend.glCanvas.height !== Math.floor(h * dpr)) {
-          this._glBackend.resize(w, h, dpr);
+        if (this._glBackend.glCanvas.width !== Math.floor(w * bd) ||
+            this._glBackend.glCanvas.height !== Math.floor(h * bd)) {
+          this._glBackend.resize(w, h, bd);
         }
         this._glBackend.syncPosition(this.canvas);
       }
       if (w === this.W && h === this.H && dpr === this.dpr &&
-          this.canvas.width === Math.floor(w * dpr) &&
-          this.canvas.height === Math.floor(h * dpr)) return;
+          this.canvas.width === Math.floor(w * bd) &&
+          this.canvas.height === Math.floor(h * bd)) return;
       // v2.16.0 FIX (#13): pinning canvas.style.width/height to a fixed pixel
       // value FROZE responsive layouts — a canvas with `width:100%` in CSS
       // had its inline style overwritten by `width: 800px` on the first
@@ -4719,13 +4814,13 @@ class TradingChart {
         this.canvas.style.height = h + 'px';
       }
       if (dpr !== this.dpr) this.dpr = dpr;
-      this.canvas.width = Math.floor(w * this.dpr);
-      this.canvas.height = Math.floor(h * this.dpr);
+      this.canvas.width = Math.floor(w * bd);
+      this.canvas.height = Math.floor(h * bd);
       // Don't override user CSS width/height — but the pin above guarantees
       // a fallback display size exists when none was specified.
-      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
       if (this._glBackend) {
-        this._glBackend.resize(w, h, this.dpr);   // v2.19.0: GL bitmap + viewport
+        this._glBackend.resize(w, h, bd);   // v2.19.0: GL bitmap + viewport (v2.50.0: × gesture scale)
         // v2.19.2: keep the GL canvas glued to the overlay canvas's box — a
         // host layout change (header wrap, sidebar, flex growth) moves the
         // canvas inside the host without changing its internal size.
@@ -8019,12 +8114,15 @@ class TradingChart {
   // bitmap and resets the transform (classic "everything disappears" bug when
   // user render code experiments with the canvas). Detect and repair instantly.
   _fixCanvasWreck() {
-    const expW = Math.max(1, Math.floor(this.W * this.dpr));
-    const expH = Math.max(1, Math.floor(this.H * this.dpr));
+    // v2.50.0: the expected bitmap follows the gesture render scale — a
+    // deliberately lowered bitmap during a drag is NOT a wreck.
+    const bd = this._bitmapDpr ? this._bitmapDpr() : this.dpr;
+    const expW = Math.max(1, Math.floor(this.W * bd));
+    const expH = Math.max(1, Math.floor(this.H * bd));
     if (this.canvas.width !== expW || this.canvas.height !== expH) {
       this.canvas.width = expW;
       this.canvas.height = expH;
-      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
       this._invalidateScene();
     }
   }
@@ -9634,11 +9732,23 @@ class TradingChart {
   // run for a few seconds of typical usage, then call this and inspect.
   getPerfReport() {
     const p = this.perf;
-    if (!p.enabled) return 'Perf instrumentation is OFF. Enable with chart.perf.enabled = true.';
-    if (p.frames === 0) return 'No frames rendered yet.';
+    // v2.50.0: the light-mode profile is always visible in the report —
+    // the first question when a chart feels slow inside an app shell.
+    const info = (typeof this.getPerformanceInfo === 'function') ? this.getPerformanceInfo() : null;
+    const modeLines = info ? [
+      '  perf mode:      ' + info.mode + ' → ' + info.effective +
+        (info.webview ? ' (webview)' : '') + (info.weakDevice ? ' (weak device)' : ''),
+      '  dpr / bitmap:   ' + info.dpr + ' / ' + info.bitmapDpr +
+        (info.renderScale < 1 ? '  (gesture scale ' + info.renderScale + ')' : '') +
+        (info.glAntialias === false ? '  GL: no-AA' : '') + (info.glOpaque ? ' opaque' : '')
+    ] : [];
+    if (!p.enabled) return 'Perf instrumentation is OFF. Enable with chart.perf.enabled = true.\n' + modeLines.join('\n');
+    if (p.frames === 0) return 'No frames rendered yet.\n' + modeLines.join('\n');
     const fps = p.avgFrameMs > 0 ? (1000 / p.avgFrameMs).toFixed(1) : '∞';
     return [
       'BADI-CHARTS-V2 perf report',
+      modeLines[0] || '',
+      modeLines[1] || '',
       '  frames rendered: ' + p.frames,
       '  last frame:      ' + p.lastFrameMs.toFixed(2) + ' ms',
       '  avg frame:       ' + p.avgFrameMs.toFixed(2) + ' ms  (~' + fps + ' fps)',
@@ -9651,6 +9761,114 @@ class TradingChart {
       '  dpr:             ' + this.dpr,
       '  canvas:          ' + this.W + '×' + this.H
     ].join('\n');
+  }
+
+  /* ------------- v2.50.0: LIGHT-IN-APPS dynamic resolution ---------------- */
+  // The DEVICE dpr the bitmaps are currently rasterized at. Normally equals
+  // this.dpr; while a drag/zoom gesture runs in speed mode it is multiplied
+  // by _renderScale (< 1) so the GPU fills fewer pixels per frame — the
+  // Google-Maps trick: slightly softer while moving, pixel-perfect at rest.
+  _bitmapDpr() { return this.dpr * (this._renderScale || 1); }
+  // True while ANY continuous gesture owns the view (pan drag + flick
+  // coasts, zoom glides, drawing/pane/axis drags, pinch). Hover moves are
+  // deliberately NOT included — the crosshair must stay razor sharp.
+  _interactionActive() {
+    return !!(this.isDragging || this._momentum || this._vMomentum ||
+      (this._zoomAnim && this._zoomAnim.active) || this._zoomRAF || this._vZoomRAF ||
+      this._dragHandle || this._dragWhole || this._paneResize || this._axisDrag ||
+      this.isPinching);
+  }
+  // Re-raster both canvases (GL + text overlay) at dpr × scale. Cheap: two
+  // canvas.width writes + a viewport call; the frame that follows repaints.
+  _applyRenderScale(s) {
+    this._renderScale = s;
+    const bd = this._bitmapDpr();
+    const w = this.W, h = this.H;
+    if (!(w > 0) || !(h > 0)) return;
+    // v2.50.0 FIX (attribute-sized canvas): a canvas with no CSS size
+    // derives its DISPLAY box from the bitmap — writing a smaller
+    // canvas.width would shrink the chart on screen, and the ResizeObserver
+    // would then re-flow W/H around the shrunken rect. Pin the on-screen box
+    // from the live rect FIRST (the same rule resize() uses), so only the
+    // bitmap resolution ever changes.
+    if (!this.canvas.style.width && !this.canvas.style.height) {
+      try {
+        const r = this.canvas.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) {
+          this.canvas.style.width = r.width + 'px';
+          this.canvas.style.height = r.height + 'px';
+        }
+      } catch (_) {}
+    }
+    const bw = Math.max(1, Math.floor(w * bd)), bh = Math.max(1, Math.floor(h * bd));
+    if (this.canvas.width !== bw) this.canvas.width = bw;
+    if (this.canvas.height !== bh) this.canvas.height = bh;
+    this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
+    if (this._glBackend) this._glBackend.resize(w, h, bd);
+    this._needsRender = true;
+  }
+  // v2.50.0: adaptive gesture resolution — while a gesture runs, watch the
+  // achieved frame interval; a device that cannot hold ~24ms drops a notch
+  // (0.65 → 0.55 → … → 0.4), a fast one climbs back toward 1.0. Sampled only
+  // while interacting, so vsync-capped 16.7ms intervals (perfectly smooth)
+  // leave the scale where the profile set it.
+  _adaptTick(now, ia) {
+    if (!this._adaptiveScale) return;
+    if (!ia) { this._adaptLastT = 0; this._adaptWin.length = 0; return; }
+    const last = this._adaptLastT;
+    this._adaptLastT = now;
+    if (!last) return;
+    const gap = now - last;
+    if (gap <= 0 || gap > 250) return;   // ignore holes (throttle / rAF stall)
+    this._adaptWin.push(gap);
+    if (this._adaptWin.length < 12) return;
+    let sum = 0;
+    for (let i = 0; i < this._adaptWin.length; i++) sum += this._adaptWin[i];
+    const avg = sum / this._adaptWin.length;
+    this._adaptWin.length = 0;
+    if (avg > 24 && this._adaptScale > 0.4) this._adaptScale = Math.max(0.4, Math.round((this._adaptScale - 0.1) * 100) / 100);
+    else if (avg < 13 && this._adaptScale < 1) this._adaptScale = Math.min(1, Math.round((this._adaptScale + 0.05) * 100) / 100);
+  }
+  // Re-read devicePixelRatio under the CURRENT cap and re-raster (used by
+  // setPerformanceMode; the matchMedia watcher re-enters resize()).
+  _recalcDpr() {
+    const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+    this.dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
+    this._applyRenderScale(this._renderScale || 1);
+  }
+  // v2.50.0: public API — switch the light profile at runtime:
+  // 'quality' | 'speed' | 'auto'. GL context attributes (antialias/alpha)
+  // are fixed at construction; everything else (DPR cap, gesture resolution,
+  // adaptive tuning) applies immediately and the next frame re-rasters.
+  setPerformanceMode(mode) {
+    if (mode !== 'auto' && mode !== 'quality' && mode !== 'speed') return this;
+    this._perfModeSetting = mode;
+    this._perfSpeed = (mode === 'speed') ||
+      (mode === 'auto' && !!(this._runtimeInfo && (this._runtimeInfo.webview || this._runtimeInfo.weak)));
+    this._dprCap = this._dprCapUser || (this._perfSpeed ? 1.5 : 0);
+    this._interactionScale = this._perfSpeed ? (this._interactionScaleUser || 0.65) : 1;
+    this._adaptScale = this._interactionScale;
+    if (!this._perfSpeed && this._renderScale !== 1) this._applyRenderScale(1);
+    this._recalcDpr();
+    this.invalidate();
+    return this;
+  }
+  // v2.50.0: machine-readable profile snapshot (getPerfReport prints it).
+  getPerformanceInfo() {
+    return {
+      mode: this._perfModeSetting || 'auto',
+      effective: this._perfSpeed ? 'speed' : 'quality',
+      webview: !!(this._runtimeInfo && this._runtimeInfo.webview),
+      weakDevice: !!(this._runtimeInfo && this._runtimeInfo.weak),
+      dpr: this.dpr,
+      dprCap: this._dprCap || null,
+      bitmapDpr: Math.round(this._bitmapDpr() * 100) / 100,
+      renderScale: this._renderScale || 1,
+      interactionScale: this._interactionScale,
+      adaptiveScale: this._adaptiveScale,
+      glAntialias: this._glBackend ? !this._glBackend._leanAttrs : null,
+      glOpaque: this._glBackend ? !!this._glBackend._opaqueAttrs : null
+    };
   }
 
   /* --------------------------- Background -------------------------------- */
@@ -14000,6 +14218,16 @@ class TradingChart {
       // advances inside drawZoomButtons, which only runs during render).
       const zoomFading = this._zoomAlpha !== undefined &&
                          this._zoomAlpha > 0.02 && this._zoomAlpha < 0.98;
+      // v2.50.0 LIGHT-IN-APPS: dynamic gesture resolution. While a gesture
+      // owns the view the bitmaps raster at dpr × _adaptScale; the instant it
+      // ends, one full-quality frame restores every pixel. Quality mode never
+      // enters this branch (the scale stays pinned at 1).
+      if (this._perfSpeed && this._interactionScale < 1) {
+        const _ia = this._interactionActive();
+        this._adaptTick(now, _ia);
+        const _want = _ia ? this._adaptScale : 1;
+        if (_want !== this._renderScale) this._applyRenderScale(_want);
+      }
       if (!continuous && !zoomFading && !this._needsRender) return;   // idle — zero work
       // Throttle on mobile
       if (this._renderThrottleMs > 0) {
@@ -15810,7 +16038,10 @@ class BadiPerfEngine {
     // ---- pass 2: GPU fast path (chunks) ---------------------------------
     let glCalls = 0, uploads = 0;
     if (glL && glL.ok) {
-      const dpr = chart.dpr || 1;
+      // v2.50.0: device-px math follows the BITMAP dpr (the GL canvas may be
+      // rasterizing at a reduced scale while a gesture runs) — never the raw
+      // chart.dpr, or the scissor/transform would land at the wrong size.
+      const dpr = (chart._bitmapDpr ? chart._bitmapDpr() : (chart.dpr || 1));
       const gl = glL.gl;
       const deviceW = glL.be.glCanvas.width, deviceH = glL.be.glCanvas.height;
       gl.viewport(0, 0, deviceW, deviceH);
@@ -17912,6 +18143,9 @@ TradingChart.prototype.onRightClick = function (e) {
 TradingChart.prototype._saveScreenshot = function (filename) {
   const chart = this;
   try {
+    // v2.50.0: exports always capture FULL resolution — if a gesture had the
+    // bitmaps at a reduced scale, snap back before composing.
+    if (chart._renderScale && chart._renderScale !== 1) chart._applyRenderScale(1);
     chart.render();                                   // fresh, complete frame
     const glC = (chart._glBackend && chart._glBackend.glCanvas) || null;
     const textC = chart.canvas;
@@ -20092,6 +20326,99 @@ TradingChart.prototype.getPerfMarkEntries = function () {
         eq(cfg.gridCellPx, BADI_PERF_DEFAULTS.gridCellPx, 'invalid ignored');
         return true;
       });
+      add('integration: light-mode WebView detection (v2.50.0)', () => {
+        const probe = function (ua, win) {
+          const androidWV = /;\s*wv\)/.test(ua) ||
+            (/Android/.test(ua) && /AppleWebKit/.test(ua) && !/Chrome\/\d/.test(ua));
+          const iosWV = /iPhone|iPad|iPod/.test(ua) && !/Safari\//.test(ua);
+          const bridge = win && !!(win.ReactNativeWebView || win.__BADICHARTS_APP__ === true);
+          return androidWV || iosWV || !!bridge;
+        };
+        eq(probe('Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/119.0.0.0 Mobile Safari/537.36', null), true, 'Android WebView "; wv)"');
+        eq(probe('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148', null), true, 'iOS WKWebView has no Safari token');
+        eq(probe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36', null), false, 'desktop Chrome');
+        eq(probe('Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36', null), false, 'Android Chrome browser');
+        eq(probe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36', { __BADICHARTS_APP__: true }), true, 'wrapped app opt-in flag');
+        return true;
+      });
+      add('integration: opaque-color probe for the lean GL context', () => {
+        eq(_badiColorIsOpaque('#0e1015'), true, 'default hex bg is opaque');
+        eq(_badiColorIsOpaque('rgb(14,16,21)'), true, 'rgb() is opaque');
+        eq(_badiColorIsOpaque('rgba(14,16,21,0.5)'), false, 'translucent bg stays blended');
+        // parseColor falls back to OPAQUE BLACK for unparseable input — the
+        // same color the bg quad would paint — so opaque compositing stays
+        // consistent with what is actually drawn.
+        eq(_badiColorIsOpaque('not-a-color'), true, 'unparseable = opaque black (paint fallback)');
+        return true;
+      });
+      add('integration: perf-mode lifecycle on a live chart (browser)', () => {
+        if (typeof document === 'undefined' || typeof TradingChart === 'undefined') {
+          return { ok: true, msg: 'skipped (no DOM)' };
+        }
+        const cv = document.createElement('canvas');
+        cv.width = 320; cv.height = 200;
+        cv.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:200px;';
+        document.body.appendChild(cv);
+        const ch = new TradingChart(cv, { perf: { mode: 'speed' } });
+        try {
+          eq(ch._perfModeSetting, 'speed');
+          eq(ch._perfSpeed, true, 'speed profile active');
+          eq(ch._dprCap, 1.5, 'speed caps dpr at 1.5');
+          eq(ch._interactionScale, 0.65, 'default gesture scale');
+          eq(ch._renderScale, 1, 'idle bitmap is full');
+          // gesture scale math: 0.65 lowers the bitmap, back to full at rest
+          ch._applyRenderScale(0.65);
+          eq(ch.canvas.width, Math.max(1, Math.floor(ch.W * ch.dpr * 0.65)), 'bitmap follows dpr × scale');
+          if (ch._glBackend) {
+            eq(ch._glBackend.glCanvas.width, ch.canvas.width, 'GL bitmap matches the overlay');
+            eq(ch._glBackend._leanAttrs, true, 'speed context has antialias OFF');
+            eq(ch._glBackend._opaqueAttrs, true, 'opaque default bg → alpha OFF');
+          }
+          ch._applyRenderScale(1);
+          eq(ch.canvas.width, Math.floor(ch.W * ch.dpr), 'full bitmap restored');
+          // live switch
+          ch.setPerformanceMode('quality');
+          eq(ch._perfSpeed, false, 'quality disables the light profile');
+          eq(ch._interactionScale, 1, 'no gesture downscale in quality');
+          ch.setPerformanceMode('nonsense');   // ignored
+          eq(ch._perfModeSetting, 'quality', 'invalid mode ignored');
+          const info = ch.getPerformanceInfo();
+          eq(info.effective, 'quality');
+          eq(typeof info.webview, 'boolean');
+          eq(typeof info.bitmapDpr, 'number');
+        } finally {
+          if (ch.destroy) ch.destroy();
+          try { document.body.removeChild(cv); } catch (_) {}
+        }
+        return true;
+      });
+      add('integration: adaptive gesture-scale tuner (v2.50.0)', () => {
+        if (typeof document === 'undefined' || typeof TradingChart === 'undefined') {
+          return { ok: true, msg: 'skipped (no DOM)' };
+        }
+        const cv = document.createElement('canvas');
+        cv.width = 320; cv.height = 200;
+        cv.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:200px;';
+        document.body.appendChild(cv);
+        const ch = new TradingChart(cv, { perf: { mode: 'speed' } });
+        try {
+          let t = 1000;
+          const step = function (gap) { t += gap; ch._adaptTick(t, true); };
+          eq(ch._adaptScale, 0.65, 'starts at the profile default');
+          // the FIRST tick only arms the timer (no sample), so 13 ticks =
+          // 12 gaps = one full evaluation window
+          for (let i = 0; i < 13; i++) step(30);   // ~33fps — one notch down
+          eq(ch._adaptScale, 0.55, 'slow frames drop the scale');
+          for (let i = 0; i < 13; i++) step(8);    // 125fps — climbs back
+          eq(ch._adaptScale, 0.6, 'fast frames raise the scale');
+          ch._adaptTick(t, false);                  // gesture ends → reset window
+          eq(ch._adaptLastT, 0, 'window cleared between gestures');
+        } finally {
+          if (ch.destroy) ch.destroy();
+          try { document.body.removeChild(cv); } catch (_) {}
+        }
+        return true;
+      });
       add('integration: axis marker chip color adapts to luma', () => {
         eq(_badiChipText('#ffffff'), '#10131a', 'light fill → dark text');
         eq(_badiChipText('#101010'), '#ffffff', 'dark fill → white text');
@@ -20458,7 +20785,7 @@ TradingChart.prototype.exportPerfReport = function () {
       if (s.visible && s.n >= 2 && s.effectiveMode === 'area') areaSeries.push(s);
     }
     if (areaSeries.length === 0) return res;
-    const dpr = chart.dpr || 1;
+    const dpr = (chart._bitmapDpr ? chart._bitmapDpr() : (chart.dpr || 1));
     const gl = glL.gl;
     const deviceW = glL.be.glCanvas.width, deviceH = glL.be.glCanvas.height;
     const ih = ps.internalHeight();

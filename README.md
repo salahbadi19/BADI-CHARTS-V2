@@ -4,10 +4,36 @@
 >
 > Pixel-perfect rendering, 14 drawing tools, fully custom indicators via API — you bring the data, the UI, and the indicators. BADI-CHARTS-V2 renders the chart.
 
-[![Version](https://img.shields.io/badge/version-2.37.0-2962ff.svg)](#)
+[![Version](https://img.shields.io/badge/version-2.50.0-2962ff.svg)](#)
 [![License](https://img.shields.io/badge/license-Apache--2.0-26a69a.svg)](LICENSE)
 [![No Dependencies](https://img.shields.io/badge/dependencies-zero-ff9800.svg)](#)
 [![Headless](https://img.shields.io/badge/UI-headless-9c27b0.svg)](#)
+
+---
+
+## ⚡ v2.50.0 — Light-in-Apps Mode (خفيف داخل التطبيقات — WebView)
+
+**The chart is slower inside an app WebView (رايت) than in the browser?** The engine now detects the runtime and switches to a light profile automatically — **still 100% WebGL, never Canvas-2D.**
+
+```js
+// default — 'auto' detects Android WebView (; wv), iOS WKWebView,
+// React-Native bridges, weak devices (≤4 cores / ≤3GB) and opts in:
+const chart = new BadiCharts(canvas, { perf: { mode: 'auto' } });
+
+chart.setPerformanceMode('speed');    // force light    — live, no rebuild
+chart.setPerformanceMode('quality');  // force browser-quality
+chart.getPerformanceInfo();           // { mode, effective, dpr, renderScale, webview, ... }
+```
+
+What the light profile does:
+
+- **DPR capped at 1.5** instead of 2/3 — up to 4× fewer pixels per frame on phone screens (override: `perf: { dprCap: 1.75 }`).
+- **Lean GL context**: `antialias:false` (every primitive is a filled quad — MSAA buys nothing on mobile GPUs) and `alpha:false` when the theme background is opaque (no per-pixel page blending).
+- **Dynamic gesture resolution**: while you drag / flick / zoom, the bitmaps raster at a reduced scale (default ×0.65) and snap back to **full resolution the instant the gesture ends** — the Google-Maps trick.
+- **Adaptive tuning**: frame intervals are sampled during gestures; a device that cannot hold ~24ms drops a notch (→×0.4), a fast one climbs back (→×1.0). Disable with `perf: { adaptive: false }`.
+- Wrapped app with no WebView marker? Set `window.__BADICHARTS_APP__ = true` before constructing the chart.
+
+Fine-tuning: `perf: { dprCap, interactionScale, adaptive }` — works on both engines (chart-webgl.js and chart.js).
 
 ---
 
