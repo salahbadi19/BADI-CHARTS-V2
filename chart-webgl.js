@@ -1,8 +1,19 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.52.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
+ * BADI-CHARTS-V2 v2.53.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات.
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.53.0: إصلاح "الايقونات مخربة تماما" + طبقة واجهة كاملة الدقة دائمًا:
+ *   (1) إصلاح خلل التداخل بين دقتين: بعد فصل طبقة الواجهة (v2.52.0) ظل
+ *   إعادة تشغيل النصوص على الـoverlay يستخدم دقة الشموع (المقيدة بـ 2)
+ *   بينما الـcanvas نفسه بدقة الجهاز (3) — فكان كل النص والبطاقات على
+ *   هواتف DPR>2 يُرسم بحجم 2/3 في الزاوية العلوية اليسرى = "مخربة
+ *   تماما". الإعادة الآن بدقة الـoverlay نفسها.
+ *   (2) طبقة UI عليا جديدة: الأيقونات (العين/الترس/القلم/السلة)، أزرار
+ *   التكبير +/−، بطاقات الإعدادات، التقاطع والقوائم — كلها تُرسم الآن
+ *   مباشرة على الـoverlay بدقة الجهاز الكاملة (حتى 3×) وبدون أي تقليل
+ *   أثناء السحب/الزوم — ثابتة وحادة كالمنصات الاحترافية، بينما تبقى
+ *   الشموع على WebGL بكل مقابض توفير الأداء.
  * v2.52.0: طبقة واجهة حادة دائمًا (بلاغ: "الايقونات تبع المكتبة مثل الازرار
  *   لاحضت انها نقصت جودتها كثيرا نريدها اثبتة وكون احسن جودة"): كل عناصر
  *   الواجهة (الأيقونات، الأزرار، بطاقات المؤشرات، نصوص المحاور، خط التقاطع،
@@ -134,7 +145,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.52.0';
+const VERSION = '2.53.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1322,6 +1333,17 @@ class GLCtx {
     this._textQ = [];
     this._frameBegun = false;
     this._scratch = new Float64Array(8);
+    // v2.53.0: the dpr of the OVERLAY canvas this GLCtx's text queue replays
+    // onto. Before v2.52.0 the overlay and the GL canvas shared one dpr, so
+    // endFrame() could safely scale the replay by backend.dpr. v2.52.0 split
+    // them (overlay = the constant UI dpr, GL = the perf-lever bitmap dpr) —
+    // but the replay still multiplied by backend.dpr, so on every screen
+    // where the two differ (any phone above DPR 2: bitmap capped at 2 while
+    // the UI layer rasters at up to 3) ALL text and UI cards painted at
+    // bitmap/ UI scale — bunched into the top-left corner at ~2/3 size:
+    // the "icons completely wrecked" report. The chart keeps this field in
+    // sync everywhere it sizes the overlay; endFrame() replays at THIS dpr.
+    this.overlayDpr = 1;
   }
 
   /* ----------------------------- state ------------------------------------ */
@@ -1993,7 +2015,15 @@ class GLCtx {
     const t = this._textQ;
     if (t.length > 0 && this._nc) {
       const nc = this._nc;
-      const dpr = this.backend.dpr;
+      // v2.53.0 FIX (the "الايقونات مخربة تماما" wreck): the replay must
+      // scale by the OVERLAY canvas's own dpr — not the GL bitmap dpr. The
+      // recorded op matrices are in CSS space (the frame starts from an
+      // identity base), so the replay factor is whatever device scale the
+      // overlay canvas was sized at: _uiDpr() (constant, never dips) since
+      // v2.52.0. backend.dpr is the GL canvas's PERF dpr — on a DPR-3 phone
+      // (bitmap capped at 2) it stamped every label, legend value and card
+      // at 2/3 size into the top-left of the 3× overlay.
+      const dpr = (this.overlayDpr > 0) ? this.overlayDpr : this.backend.dpr;
       nc.setTransform(1, 0, 0, 1, 0, 0);
       nc.clearRect(0, 0, this.canvas.width, this.canvas.height);
       for (let i = 0; i < t.length; i++) {
@@ -3139,6 +3169,17 @@ class TradingChart {
       : null;
     const _ctx2d = canvas.getContext('2d');
     this.ctx = new GLCtx(this._glBackend, canvas, _ctx2d);
+    // v2.53.0: UI-LAYER CONTEXT — a second GLCtx with NO backend wrapping the
+    // SAME native 2D context. When the chart draws its topmost UI elements
+    // (crosshair tags, +/− zoom buttons, legend row with the eye/gear/pencil/
+    // trash icons, settings cards, dropdown, toast) through _drawUILayer(),
+    // every primitive flows to the native overlay at the CONSTANT UI dpr
+    // instead of riding the GL canvas's perf dpr — the icons the user reads
+    // are pixel-identical at rest, through every drag/zoom, and on every
+    // screen (reference-platform crisp). Without a GL backend this IS the
+    // main context (the fallback already forwards everything natively).
+    this._uiCtx = this._glBackend ? new GLCtx(null, canvas, _ctx2d) : this.ctx;
+    this._uiPassFrames = 0;
     // v2.25.0 FIX (RTL text scrambling): canvas fillText applies the Unicode
     // bidi algorithm using the PAGE's direction by default ('inherit'), so in
     // an RTL document (dir="rtl", e.g. an Arabic UI) mixed labels like
@@ -4873,6 +4914,7 @@ class TradingChart {
       // Don't override user CSS width/height — but the pin above guarantees
       // a fallback display size exists when none was specified.
       this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
+      if (this.ctx.overlayDpr !== undefined) this.ctx.overlayDpr = ud;   // v2.53.0: keep the text replay in sync
       if (this._glBackend) {
         this._glBackend.resize(w, h, bd);   // v2.19.0: GL bitmap + viewport (v2.50.0: × gesture scale; v2.52.0: only the GL canvas scales)
         // v2.19.2: keep the GL canvas glued to the overlay canvas's box — a
@@ -8178,6 +8220,7 @@ class TradingChart {
       this.canvas.width = expW;
       this.canvas.height = expH;
       this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
+      if (this.ctx.overlayDpr !== undefined) this.ctx.overlayDpr = ud;   // v2.53.0: keep the text replay in sync
       this._invalidateScene();
     }
   }
@@ -9737,22 +9780,26 @@ class TradingChart {
       this.drawCurrentPriceLine();  // After axes so the price label sits ON TOP
       this.drawCountdown(now);     // v2.13.0: 2-digit countdown near forming candle
       this.drawReplayLine();       // v2.22.0: blue replay anchor line (over data, under UI)
-      this.drawCrosshair();
-      this.drawZoomButtons();      // v2.27.0: +/− zoom controls (after crosshair, on top)
-      this.drawLegend();
-      this.drawReplayOverlay();     // v2.22.0: REPLAY badge + playback bar
-      this.drawSettingsCard();
-      this.drawChartSettingsCard(); // v2.31.0: chart type / view settings popup      // Settings popup (drawn last so it overlays everything)
+      // v2.53.0: the whole topmost UI block (crosshair → zoom buttons →
+      // legend with the eye/gear icons → replay overlay → settings cards →
+      // status bar → dropdown → toast) moved to _drawUILayer(), which runs
+      // AFTER endFrame() in the finally below — it paints directly on the
+      // native overlay at the CONSTANT UI dpr (never the perf bitmap dpr),
+      // so every icon, button and card is pixel-stable and reference-sharp
+      // on every screen and through every gesture. Their relative order is
+      // preserved exactly; being above the replayed axis text is the same
+      // z-order the text queue already gave them.
       // HEADLESS (v2.0.0+): built-in toolbar removed — drawToolbar() is now a no-op.
-      if (this._showStatusBar) this.drawStatusBar();
-      this.drawDropdown();
-      this.drawToast(now);
       if (!this.isDragging && this.activeTool === 'eraser') {
         this.hoverDrawing = this.findDrawingAt(this.mouseX, this.mouseY);
       } else this.hoverDrawing = null;
     } finally {
       // v2.19.0: flush the WebGL frame — GPU draw passes + text overlay replay
       if (this.ctx && this.ctx.endFrame) this.ctx.endFrame();
+      // v2.53.0: topmost UI pass — AFTER the GL flush and the text replay,
+      // draw the interactive UI elements directly on the native overlay at
+      // the constant UI dpr (see _drawUILayer).
+      this._drawUILayer(now);
       THEME = savedTheme;
       // v2.16.0 FIX (#22b): window.THEME was published ONCE at module load
       // pointing to a default THEME object. During every render the global
@@ -9779,6 +9826,49 @@ class TradingChart {
         p.avgFrameMs = sum / w.length;
         p.maxFrameMs = mx;
       }
+    }
+  }
+  // v2.53.0: TOPMOST UI PASS — the interactive layer the user reads and taps
+  // (crosshair + its tag cards, +/− zoom buttons, the legend row with the
+  // eye/gear/pencil/trash icons, the replay overlay, the two settings cards,
+  // the status bar, the dropdown and the toast) paints DIRECTLY on the native
+  // overlay canvas at the CONSTANT UI dpr — never on the GL canvas, whose
+  // bitmap legitimately rides the perf levers (light-profile cap 2, gesture
+  // scale, adaptive dips). Before v2.53.0 these elements were GL geometry:
+  // at rest on a DPR-3 phone they rastered at the capped 2× and dipped to
+  // 1.5× mid-gesture — visibly softer than the reference platform, and the
+  // v2.52.0 text-replay mismatch left the whole layer misplaced ("الايقونات
+  // مخربة تماما"). Mechanism: swap this.ctx for _uiCtx (a backend-less GLCtx
+  // that forwards every call to the native 2D context — the exact code path
+  // the Canvas-2D edition uses), so every helper (_roundRect,
+  // _drawIndicatorIcon, …) and every primitive inside the moved draw calls
+  // lands on the overlay at full sharpness with ZERO changes to those
+  // functions. The pass runs after endFrame() — above the GL candles and the
+  // replayed axis text, which is the z-order the text queue already gave the
+  // cards and labels. Hit registries (buttons / _iconHits) are reset at the
+  // START of render() and filled exactly once here — mouse handlers see the
+  // same per-frame state as before.
+  _drawUILayer(now) {
+    if (!this._uiCtx) return;
+    const mainCtx = this.ctx;
+    const nc = this._uiCtx._nc;
+    if (!nc) return;
+    const ud = this._uiDpr ? this._uiDpr() : (this.dpr || 1);
+    this._uiPassFrames++;
+    try {
+      this.ctx = this._uiCtx;                 // every this.ctx draw → overlay at the UI dpr
+      nc.setTransform(ud, 0, 0, ud, 0, 0);
+      this.drawCrosshair();
+      this.drawZoomButtons();      // v2.27.0: +/− zoom controls (after crosshair, on top)
+      this.drawLegend();
+      this.drawReplayOverlay();     // v2.22.0: REPLAY badge + playback bar
+      this.drawSettingsCard();
+      this.drawChartSettingsCard(); // v2.31.0: chart type / view settings popup
+      if (this._showStatusBar) this.drawStatusBar();
+      this.drawDropdown();
+      this.drawToast(now);
+    } finally {
+      this.ctx = mainCtx;                      // restore the GL command context
     }
   }
   // v2.21.4: getPerfReport() — returns a human-readable summary of render
@@ -9889,6 +9979,7 @@ class TradingChart {
     if (this.canvas.width !== uw) this.canvas.width = uw;
     if (this.canvas.height !== uh) this.canvas.height = uh;
     this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
+    if (this.ctx.overlayDpr !== undefined) this.ctx.overlayDpr = ud;   // v2.53.0: keep the text replay in sync
     if (this._glBackend) this._glBackend.resize(w, h, bd);
     this._needsRender = true;
   }
@@ -14406,6 +14497,10 @@ class TradingChart {
       try { this._glBackend.destroy(); } catch (_) {}
       this._glBackend = null;
     }
+    // v2.53.0: drop the UI-layer wrapper (it owns no resources — it only
+    // forwards to the canvas's native 2D context — but a destroyed chart
+    // must not keep drawing anything).
+    this._uiCtx = null;
     this.markers = [];
     this._destroyed = true;
     // v2.51.0: release the canvas slot — a future instance may claim it.
@@ -16212,7 +16307,9 @@ class BadiPerfEngine {
       // ---- 2D fallback: native overlay context (device-px transform) ----
       const nctx = chart.ctx && chart.ctx._nc;
       if (nctx) {
-        const dpr = chart.dpr || 1;
+        // v2.53.0: the overlay rasters at the UI dpr — scale the fallback
+        // line-series pass to match (was chart.dpr, the GL bitmap dpr).
+        const dpr = (chart._uiDpr ? chart._uiDpr() : (chart.dpr || 1));
         nctx.save();
         nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         this._draw2D(nctx, i0, i1);
@@ -20286,9 +20383,12 @@ function _badiChipText(css) {
     if (this._alerts && this._alerts.alerts.length) {
       const nctx = this.ctx && this.ctx._nc;
       if (nctx) {
+        // v2.53.0: the overlay is sized at the UI dpr — draw the axis
+        // markers at that scale (was this.dpr, the GL bitmap dpr).
+        const ud = (this._uiDpr ? this._uiDpr() : (this.dpr || 1));
         nctx.save();
-        nctx.setTransform(this.dpr || 1, 0, 0, this.dpr || 1, 0, 0);
-        try { this._drawAlertAxisMarkers(nctx, this.dpr || 1); } catch (_) {}
+        nctx.setTransform(ud, 0, 0, ud, 0, 0);
+        try { this._drawAlertAxisMarkers(nctx, ud); } catch (_) {}
         nctx.restore();
       }
     }
@@ -20555,6 +20655,78 @@ TradingChart.prototype.getPerfMarkEntries = function () {
           eq(ch.canvas.width, before, 'release: UI canvas unchanged');
           const info = ch.getPerformanceInfo();
           eq(info.uiDpr, Math.round(ch._uiDpr() * 100) / 100, 'report exposes uiDpr');
+        } finally {
+          if (ch.destroy) ch.destroy();
+          try { document.body.removeChild(cv); } catch (_) {}
+        }
+        return true;
+      });
+      add('integration: overlay replay + UI pass at the UI dpr (v2.53.0)', () => {
+        if (typeof document === 'undefined' || typeof TradingChart === 'undefined') {
+          return { ok: true, msg: 'skipped (no DOM)' };
+        }
+        const cv = document.createElement('canvas');
+        cv.width = 360; cv.height = 240;
+        cv.style.cssText = 'position:fixed;left:-9999px;top:0;width:360px;height:240px;';
+        document.body.appendChild(cv);
+        const ch = new TradingChart(cv, {});
+        try {
+          // data first — an empty chart has no axis labels, and the pixel
+          // proof below needs the right/bottom axis text to exist.
+          const cds = [];
+          for (let i = 0; i < 60; i++) {
+            const o = 100 + Math.sin(i / 7) * 8;
+            cds.push({ time: 1700000000 + i * 60, open: o, high: o + 4, low: o - 4, close: o + (Math.random() - 0.5) * 6, volume: 50 });
+          }
+          ch.setData(cds);
+          // (a) the text-replay scale is the OVERLAY's own dpr, kept in sync
+          // everywhere the overlay is sized — the v2.52.0 wreck stamped every
+          // label at the GL bitmap dpr into a UI-dpr bitmap (2/3 size, top-
+          // left corner, "الايقونات مخربة تماما" on every DPR>2 screen).
+          ch._applyRenderScale(1);
+          eq(ch.ctx.overlayDpr, ch._uiDpr(), 'replay dpr synced at rest');
+          ch._applyRenderScale(0.55);
+          eq(ch.ctx.overlayDpr, ch._uiDpr(), 'replay dpr synced mid-gesture');
+          ch._applyRenderScale(1);
+          // (b) the UI-layer context: a backend-less wrapper over the SAME
+          // native 2D context in GL mode; the main context itself in fallback.
+          if (ch._glBackend) {
+            eq(ch._uiCtx && ch._uiCtx !== ch.ctx, true, 'GL mode: separate UI context');
+            eq(ch._uiCtx._nc === ch.ctx._nc, true, 'both wrap the same native overlay');
+            eq(ch._uiCtx.backend, null, 'UI context never touches the GL backend');
+          } else {
+            eq(ch._uiCtx === ch.ctx, true, 'fallback: UI context IS the main context');
+          }
+          // (c) the topmost UI pass runs once per rendered frame.
+          const f0 = ch._uiPassFrames;
+          ch.render(performance.now());
+          ch.render(performance.now());
+          eq(ch._uiPassFrames - f0, 2, 'UI pass executed per frame');
+          // (d) PIXEL PROOF under a forced dpr split (ui 3 vs bitmap 2 — a
+          // DPR-3 phone): render, then read the OVERLAY bitmap. The right-most
+          // and bottom-most ink must reach the axes (~90% of the canvas) —
+          // with the v2.52.0 bug the whole text layer stopped at ~2/3 width
+          // and ~1/2 height, bunched in the top-left corner.
+          ch._rawDpr = 3; ch.dpr = 2;   // simulate the phone split
+          ch._applyRenderScale(1);      // overlay at 3×, GL at 2×
+          eq(ch.canvas.width, Math.floor(ch.W * 3), 'overlay sized at the UI dpr');
+          if (ch._glBackend) eq(ch._glBackend.glCanvas.width, Math.floor(ch.W * 2), 'GL sized at the bitmap dpr');
+          ch.render(performance.now());
+          const nc = ch.ctx._nc;
+          const img = nc.getImageData(0, 0, ch.canvas.width, ch.canvas.height);
+          const d = img.data, cw = ch.canvas.width, chh = ch.canvas.height;
+          let maxX = 0, maxY = 0;
+          for (let y = 0; y < chh; y += 2) {
+            for (let x = 0; x < cw; x += 2) {
+              if (d[(y * cw + x) * 4 + 3] > 24) { if (x > maxX) maxX = x; if (y > maxY) maxY = y; }
+            }
+          }
+          if (maxX > 8) {   // a rendered chart always has axis text; skip degenerate blanks
+            eq(maxX > cw * 0.85, true, 'text spans to the right axis (was ~2/3 in v2.52.0)');
+            eq(maxY > chh * 0.80, true, 'text spans to the bottom axis (was ~1/2 in v2.52.0)');
+          }
+          ch._rawDpr = window.devicePixelRatio || 1;   // restore
+          ch._applyRenderScale(1);
         } finally {
           if (ch.destroy) ch.destroy();
           try { document.body.removeChild(cv); } catch (_) {}
@@ -21102,9 +21274,12 @@ TradingChart.prototype.exportPerfReport = function () {
     if (this._perfLegendOn && this._perf && this._perf.series.size > 0) {
       const nctx = this.ctx && this.ctx._nc;
       if (nctx) {
+        // v2.53.0: the overlay is sized at the UI dpr — same fix as the
+        // alert axis markers above (was this.dpr, the GL bitmap dpr).
+        const ud = (this._uiDpr ? this._uiDpr() : (this.dpr || 1));
         nctx.save();
-        nctx.setTransform(this.dpr || 1, 0, 0, this.dpr || 1, 0, 0);
-        try { this._drawSeriesLegend(nctx, this.dpr || 1); } catch (_) {}
+        nctx.setTransform(ud, 0, 0, ud, 0, 0);
+        try { this._drawSeriesLegend(nctx, ud); } catch (_) {}
         nctx.restore();
       }
     }

@@ -1,8 +1,14 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.52.0 — chart.js (Canvas-2D edition)
+ * BADI-CHARTS-V2 v2.53.0 — chart.js (Canvas-2D edition)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات (نسخة Canvas 2D).
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.53.0: إصلاح "الايقونات مخربة تماما" (خلل v2.52.0 خاص بمحرك WebGL:
+ *   إعادة تشغيل النصوص كانت بدقة الشموع على canvas بدقة الواجهة — كل
+ *   النص والبطاقات بحجم 2/3 أعلى اليسار على هواتف DPR>2). نسخة Canvas 2D
+ *   هذه سليمة بنيويًا (canvas واحد + مصفوفة واحدة متطابقتان دائمًا) —
+ *   رُفعت النسخة للمزامنة فقط. في السكون يُرسم الإطار كاملًا بدقة الجهاز
+ *   min(rawDpr, 3)، والخفض المؤقت فقط أثناء السحب/الزوم.
  * v2.52.0: طبقة واجهة حادة دائمًا (بلاغ: "الايقونات تبع المكتبة مثل
  *   الازرار لاحضت انها نقصت جودتها كثيرا"): في السكون يُرسم الإطار كاملًا
  *   بدقة الجهاز الكاملة min(rawDpr, 3) — بلا سقف الوضع الخفيف — فتبقى
@@ -145,7 +151,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.52.0';
+const VERSION = '2.53.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
