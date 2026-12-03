@@ -1,8 +1,15 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.51.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
+ * BADI-CHARTS-V2 v2.52.0 — chart-webgl.js (WebGL engine, Canvas-2D fallback)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات.
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.52.0: طبقة واجهة حادة دائمًا (بلاغ: "الايقونات تبع المكتبة مثل الازرار
+ *   لاحضت انها نقصت جودتها كثيرا نريدها اثبتة وكون احسن جودة"): كل عناصر
+ *   الواجهة (الأيقونات، الأزرار، بطاقات المؤشرات، نصوص المحاور، خط التقاطع،
+ *   العداد) تُرسم على canvas مستقل بدقة الجهاز الكاملة min(rawDpr, 3) — بلا
+ *   سقف الوضع الخفيف، بلا خفض أثناء السحب/الزوم، بلا تكيّف — فتبقى ثابتة
+ *   وحادة كالمنصات الاحترافية طوال الوقت، بينما تحتفظ الشموع (canvas الـGL)
+ *   بكل مقابض توفير الأداء كما هي.
  * v2.51.0: إصلاح ضبابية/اختفاء الشموع داخل التطبيقات (بلاغ: "الشموع تصبح
  *   مضببة لاقصى درجة تختفي" عند السحب/الزوم داخل رايت): دقة الصورة لم تعد
  *   تهبط تحت 1.0 بكسل جهاز لكل بكسل CSS إطلاقًا (كانت 1.5×0.4 = 0.6× →
@@ -107,7 +114,11 @@
  *   chart.getPerformanceInfo() → mode · effective · renderScale · dpr …
  *   تطبيق غير متصفح ولا يظهر في الـ UA؟ ضع قبل إنشاء الشارت:
  *     window.__BADICHARTS_APP__ = true
- *   تخصيص أدق: perf: { dprCap: 1.5, interactionScale: 0.65, adaptive: true }
+ *   تخصيص أدق: perf: { dprCap: 1.5, interactionScale: 0.65, adaptive: true,
+ *     uiDprCap: 3 }
+ *   ملاحظة الجودة: طبقة الواجهة (الأيقونات/الأزرار/البطاقات/النصوص) تُرسم
+ *   دائمًا بدقة الجهاز الكاملة (حتى 3×) ولا تُخفّض أبدًا — التوفير على
+ *   الشموع فقط (v2.52.0).
  *
  * التفاعل بالفارة / MOUSE MAP
  * ---------------------------------------------------------------------------
@@ -123,7 +134,7 @@
 'use strict';
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.51.0';
+const VERSION = '2.52.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -3105,6 +3116,14 @@ class TradingChart {
     this._renderScale = 1;         // 1 = idle (full); < 1 while a gesture runs
     this._adaptWin = [];
     this._adaptLastT = 0;
+    // v2.52.0: UI-LAYER DPR — the overlay canvas (buttons, icons, legend
+    // cards, axis text, crosshair, countdown) rasters at min(rawDpr, 3)
+    // ALWAYS: no light-profile cap, no gesture downscale, no adaptive dips
+    // (user report: "الايقونات ... نقصت جودتها كثيرا نريدها اثبتة"). The
+    // candles keep every perf lever on the GL canvas; the UI is small and
+    // must stay pixel-stable. perf.uiDprCap overrides the ceiling.
+    this._rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+    this._uiDprCapUser = (typeof _perfOpts.uiDprCap === 'number' && _perfOpts.uiDprCap > 0) ? _perfOpts.uiDprCap : 0;
     // v2.19.0: WEBGL EDITION — try to create the WebGL backend. The user's
     // canvas stays in place as a transparent TEXT overlay (crisp axis labels,
     // legend, crosshair); every geometry primitive (background, grid, candles,
@@ -4777,6 +4796,7 @@ class TradingChart {
       // devicePixelRatio = 3 rendered (and cached every indicator bitmap)
       // at full 3×. The cap is applied again on every re-read.
       const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+      this._rawDpr = rawDpr;              // v2.52.0: the UI layer tracks the RAW dpr
       const dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
       // v2.50.0: the BITMAP dpr — the cap above times the gesture render
       // scale. Idle = dpr; a drag/flick/zoom in speed mode rasterizes fewer
@@ -4784,6 +4804,9 @@ class TradingChart {
       // v2.51.0: FLOORED at 1.0 — never fewer device pixels than CSS pixels
       // (the same floor _bitmapDpr() applies; see it for the full rationale).
       const bd = Math.max(1, dpr * (this._renderScale || 1));
+      // v2.52.0: the OVERLAY/UI dpr — never capped by the light profile and
+      // never scaled by a gesture; icons and text stay at full sharpness.
+      const ud = this._uiDpr();
       // v2.15.0 FIX (ResizeObserver FEEDBACK LOOP): when the canvas had no
       // CSS size, writing canvas.width changed its DISPLAY size (bitmaps
       // size a canvas without CSS), which fired the observer again, which
@@ -4807,8 +4830,8 @@ class TradingChart {
         this._glBackend.syncPosition(this.canvas);
       }
       if (w === this.W && h === this.H && dpr === this.dpr &&
-          this.canvas.width === Math.floor(w * bd) &&
-          this.canvas.height === Math.floor(h * bd)) return;
+          this.canvas.width === Math.floor(w * ud) &&
+          this.canvas.height === Math.floor(h * ud)) return;
       // v2.16.0 FIX (#13): pinning canvas.style.width/height to a fixed pixel
       // value FROZE responsive layouts — a canvas with `width:100%` in CSS
       // had its inline style overwritten by `width: 800px` on the first
@@ -4845,13 +4868,13 @@ class TradingChart {
         this.canvas.style.height = h + 'px';
       }
       if (dpr !== this.dpr) this.dpr = dpr;
-      this.canvas.width = Math.floor(w * bd);
-      this.canvas.height = Math.floor(h * bd);
+      this.canvas.width = Math.floor(w * ud);   // v2.52.0: UI-layer dpr (never dips)
+      this.canvas.height = Math.floor(h * ud);
       // Don't override user CSS width/height — but the pin above guarantees
       // a fallback display size exists when none was specified.
-      this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
+      this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
       if (this._glBackend) {
-        this._glBackend.resize(w, h, bd);   // v2.19.0: GL bitmap + viewport (v2.50.0: × gesture scale)
+        this._glBackend.resize(w, h, bd);   // v2.19.0: GL bitmap + viewport (v2.50.0: × gesture scale; v2.52.0: only the GL canvas scales)
         // v2.19.2: keep the GL canvas glued to the overlay canvas's box — a
         // host layout change (header wrap, sidebar, flex growth) moves the
         // canvas inside the host without changing its internal size.
@@ -8145,15 +8168,16 @@ class TradingChart {
   // bitmap and resets the transform (classic "everything disappears" bug when
   // user render code experiments with the canvas). Detect and repair instantly.
   _fixCanvasWreck() {
-    // v2.50.0: the expected bitmap follows the gesture render scale — a
-    // deliberately lowered bitmap during a drag is NOT a wreck.
-    const bd = this._bitmapDpr ? this._bitmapDpr() : this.dpr;
-    const expW = Math.max(1, Math.floor(this.W * bd));
-    const expH = Math.max(1, Math.floor(this.H * bd));
+    // v2.52.0: the OVERLAY canvas is expected at the constant UI dpr (it is
+    // exempt from every perf lever); the GL canvas may legitimately ride the
+    // gesture scale — that one is NOT a wreck either.
+    const ud = this._uiDpr ? this._uiDpr() : this.dpr;
+    const expW = Math.max(1, Math.floor(this.W * ud));
+    const expH = Math.max(1, Math.floor(this.H * ud));
     if (this.canvas.width !== expW || this.canvas.height !== expH) {
       this.canvas.width = expW;
       this.canvas.height = expH;
-      this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
+      this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
       this._invalidateScene();
     }
   }
@@ -9813,6 +9837,19 @@ class TradingChart {
     const bd = this.dpr * (this._renderScale || 1);
     return bd < 1 ? 1 : bd;
   }
+  // v2.52.0: the overlay/UI canvas resolution — the layer the user READS
+  // (icons, buttons, legend cards, axis labels, crosshair, countdown). It is
+  // deliberately EXEMPT from every perf lever: no light-profile DPR cap, no
+  // gesture scale, no adaptive dips. min(rawDpr, 3) matches the crispest
+  // desktop raster the engine produces, so on a DPR-3 phone the UI renders
+  // at 3× even while the candles ride the light profile at 2×/1.5× — stable
+  // ("اثبتة") and reference-platform sharp through every drag and zoom.
+  _uiDpr() {
+    const raw = (this._rawDpr && isFinite(this._rawDpr)) ? this._rawDpr : (this.dpr || 1);
+    const cap = this._uiDprCapUser > 0 ? this._uiDprCapUser : 3;
+    const ud = Math.min(raw, cap);
+    return ud < 1 ? 1 : ud;
+  }
   // True while ANY continuous gesture owns the view (pan drag + flick
   // coasts, zoom glides, drawing/pane/axis drags, pinch). Hover moves are
   // deliberately NOT included — the crosshair must stay razor sharp.
@@ -9827,6 +9864,7 @@ class TradingChart {
   _applyRenderScale(s) {
     this._renderScale = s;
     const bd = this._bitmapDpr();
+    const ud = this._uiDpr();          // v2.52.0: UI layer never dips
     const w = this.W, h = this.H;
     if (!(w > 0) || !(h > 0)) return;
     // v2.50.0 FIX (attribute-sized canvas): a canvas with no CSS size
@@ -9844,10 +9882,13 @@ class TradingChart {
         }
       } catch (_) {}
     }
-    const bw = Math.max(1, Math.floor(w * bd)), bh = Math.max(1, Math.floor(h * bd));
-    if (this.canvas.width !== bw) this.canvas.width = bw;
-    if (this.canvas.height !== bh) this.canvas.height = bh;
-    this.ctx.setTransform(bd, 0, 0, bd, 0, 0);
+    // v2.52.0: the OVERLAY rasters at the constant UI dpr — only the GL
+    // canvas follows the gesture scale, so icons/buttons/labels stay razor
+    // sharp through the whole drag and never wobble when it ends.
+    const uw = Math.max(1, Math.floor(w * ud)), uh = Math.max(1, Math.floor(h * ud));
+    if (this.canvas.width !== uw) this.canvas.width = uw;
+    if (this.canvas.height !== uh) this.canvas.height = uh;
+    this.ctx.setTransform(ud, 0, 0, ud, 0, 0);
     if (this._glBackend) this._glBackend.resize(w, h, bd);
     this._needsRender = true;
   }
@@ -9881,6 +9922,7 @@ class TradingChart {
   // setPerformanceMode; the matchMedia watcher re-enters resize()).
   _recalcDpr() {
     const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+    this._rawDpr = rawDpr;                // v2.52.0: keep the UI layer on the raw dpr
     this.dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
     this._applyRenderScale(this._renderScale || 1);
   }
@@ -9911,6 +9953,7 @@ class TradingChart {
       dpr: this.dpr,
       dprCap: this._dprCap || null,
       bitmapDpr: Math.round(this._bitmapDpr() * 100) / 100,
+      uiDpr: Math.round(this._uiDpr() * 100) / 100,   // v2.52.0: UI layer — always full
       renderScale: this._renderScale || 1,
       interactionScale: this._interactionScale,
       adaptiveScale: this._adaptiveScale,
@@ -18214,14 +18257,17 @@ TradingChart.prototype._saveScreenshot = function (filename) {
     chart.render();                                   // fresh, complete frame
     const glC = (chart._glBackend && chart._glBackend.glCanvas) || null;
     const textC = chart.canvas;
-    const w = glC ? glC.width : textC.width;
-    const h = glC ? glC.height : textC.height;
+    // v2.52.0: export at the UI layer's resolution (the overlay is exempt
+    // from every perf lever, so it is the crisper of the two) and stretch
+    // the GL bitmap up to it — the composite matches the screen exactly.
+    const w = textC.width;
+    const h = textC.height;
     const out = document.createElement('canvas');
     out.width = w; out.height = h;
     const octx = out.getContext('2d');
     octx.fillStyle = chart.theme.bg || '#0e1015';
     octx.fillRect(0, 0, w, h);
-    if (glC) octx.drawImage(glC, 0, 0);
+    if (glC) octx.drawImage(glC, 0, 0, w, h);
     octx.drawImage(textC, 0, 0);
     const name = filename || ('badi-chart-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.png');
     const a = document.createElement('a');
@@ -18258,7 +18304,7 @@ TradingChart.prototype._perfAfterRender = function () {
   const hasHUD = chart._perfHUD && chart._perfHUD.enabled;
   if (!hasSeries && !hasAlerts && !hasHUD) return;
   const nctx = chart.ctx && chart.ctx._nc;
-  const dpr = chart.dpr || 1;
+  const dpr = (chart._uiDpr ? chart._uiDpr() : (chart.dpr || 1));   // v2.52.0: UI-layer dpr — alerts/HUD ride the crisp overlay
   // 1. GPU line batches (raw GL — outside the command layer by design).
   if (hasSeries) chart._perf.drawFrame();
   // 2. Overlay 2D layers on the text canvas (device-px transform, CSS coords).
@@ -20437,9 +20483,13 @@ TradingChart.prototype.getPerfMarkEntries = function () {
           // pixel per CSS pixel (the v2.50 sub-pixel-wick vanish bug).
           ch._applyRenderScale(0.4);
           eq(ch._bitmapDpr(), 1, 'bitmap DPR floored at 1.0');
-          eq(ch.canvas.width, Math.floor(ch.W * 1), 'bitmap never below 1× at dpr 1');
+          // v2.52.0: the UI canvas NEVER follows the gesture scale — it stays
+          // pinned at the (constant) UI dpr while only the GL canvas dips.
+          eq(ch.canvas.width, Math.floor(ch.W * ch._uiDpr()), 'UI canvas pinned through the gesture');
+          if (ch._glBackend) eq(ch._glBackend.glCanvas.width, Math.floor(ch.W * 1), 'GL bitmap never below 1× at dpr 1');
           ch._applyRenderScale(1);
-          eq(ch.canvas.width, Math.floor(ch.W * ch.dpr), 'full bitmap restored');
+          eq(ch.canvas.width, Math.floor(ch.W * ch._uiDpr()), 'UI canvas unchanged at rest');
+          if (ch._glBackend) eq(ch._glBackend.glCanvas.width, Math.floor(ch.W * ch._bitmapDpr()), 'GL bitmap restored');
           // v2.51.0: one canvas = one live chart (React StrictMode guard)
           ch2 = new TradingChart(cv, { perf: { mode: 'speed' } });
           eq(ch._destroyed, true, 're-construct auto-destroys the old instance');
@@ -20448,7 +20498,10 @@ TradingChart.prototype.getPerfMarkEntries = function () {
           eq(cv.__badiChart, null, 'destroy releases the canvas slot');
           ch3 = new TradingChart(cv, { perf: { mode: 'speed' } });
           if (ch3._glBackend) {
-            eq(ch3._glBackend.glCanvas.width, ch3.canvas.width, 'GL bitmap matches the overlay');
+            // v2.52.0: overlay rasters at the UI dpr (raw, uncapped), GL at
+            // the capped bitmap dpr — equal only when the caps coincide.
+            eq(ch3.canvas.width, Math.floor(ch3.W * ch3._uiDpr()), 'overlay at the UI dpr');
+            eq(ch3._glBackend.glCanvas.width, Math.floor(ch3.W * ch3._bitmapDpr()), 'GL bitmap at the capped dpr');
             eq(ch3._glBackend._leanAttrs, true, 'speed context has antialias OFF');
             eq(ch3._glBackend._opaqueAttrs, true, 'opaque default bg → alpha OFF');
           }
@@ -20462,9 +20515,48 @@ TradingChart.prototype.getPerfMarkEntries = function () {
           eq(info.effective, 'quality');
           eq(typeof info.webview, 'boolean');
           eq(typeof info.bitmapDpr, 'number');
+          eq(typeof info.uiDpr, 'number', 'v2.52.0: report carries the UI dpr');
         } finally {
           if (ch.destroy) ch.destroy();
           if (ch3 && ch3.destroy) ch3.destroy();   // v2.51.0: clean up the guard-test instance too
+          try { document.body.removeChild(cv); } catch (_) {}
+        }
+        return true;
+      });
+      add('integration: UI layer exempt from perf levers (v2.52.0)', () => {
+        if (typeof document === 'undefined' || typeof TradingChart === 'undefined') {
+          return { ok: true, msg: 'skipped (no DOM)' };
+        }
+        const cv = document.createElement('canvas');
+        cv.width = 320; cv.height = 200;
+        cv.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:200px;';
+        document.body.appendChild(cv);
+        const ch = new TradingChart(cv, { perf: { mode: 'speed', uiDprCap: 2.5 } });
+        try {
+          // the UI ceiling: min(rawDpr, 3) by default, perf.uiDprCap overrides
+          const expectUi = Math.min(ch._rawDpr || 1, 2.5);
+          eq(ch._uiDpr(), expectUi, 'uiDpr honors perf.uiDprCap');
+          eq(ch._uiDprCapUser, 2.5, 'override stored');
+          // the UI canvas rides the UI dpr at REST…
+          eq(ch.canvas.width, Math.floor(ch.W * ch._uiDpr()), 'rest: UI canvas at the UI dpr');
+          // …through the WHOLE gesture ladder (0.75 / 0.55 / 0.4)…
+          const before = ch.canvas.width;
+          ch._applyRenderScale(0.75);
+          ch._applyRenderScale(0.55);
+          ch._applyRenderScale(0.4);
+          eq(ch.canvas.width, before, 'gesture: UI canvas NEVER dips ("اثبتة")');
+          // …while the GL bitmap follows the (floored) bitmap dpr
+          if (ch._glBackend) {
+            const glMin = Math.floor(ch.W * Math.max(1, ch.dpr * 0.4));
+            eq(ch._glBackend.glCanvas.width, glMin, 'gesture: GL bitmap at the floored scale');
+          }
+          // and back at rest everything is coherent again
+          ch._applyRenderScale(1);
+          eq(ch.canvas.width, before, 'release: UI canvas unchanged');
+          const info = ch.getPerformanceInfo();
+          eq(info.uiDpr, Math.round(ch._uiDpr() * 100) / 100, 'report exposes uiDpr');
+        } finally {
+          if (ch.destroy) ch.destroy();
           try { document.body.removeChild(cv); } catch (_) {}
         }
         return true;

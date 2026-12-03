@@ -1,8 +1,14 @@
 /* =============================================================================
- * BADI-CHARTS-V2 v2.51.0 — chart.js (Canvas-2D edition)
+ * BADI-CHARTS-V2 v2.52.0 — chart.js (Canvas-2D edition)
  * مكتبة شارت شموع احترافية — ملف واحد، بدون أي تبعيات (نسخة Canvas 2D).
  * Professional candlestick charting library — single file, zero dependencies.
  *
+ * v2.52.0: طبقة واجهة حادة دائمًا (بلاغ: "الايقونات تبع المكتبة مثل
+ *   الازرار لاحضت انها نقصت جودتها كثيرا"): في السكون يُرسم الإطار كاملًا
+ *   بدقة الجهاز الكاملة min(rawDpr, 3) — بلا سقف الوضع الخفيف — فتبقى
+ *   الأيقونات والأزرار والنصوص حادة كالمنصات الاحترافية وقت النظر إليها،
+ *   والخفض المؤقت يبقى فقط أثناء السحب/الزوم (نسخة WebGL تفصل طبقة
+ *   الواجهة كليًا فلا تخفض أبدًا حتى أثناء الحركة).
  * v2.51.0: إصلاح ضبابية/اختفاء الشموع داخل التطبيقات: دقة الصورة لم تعد
  *   تهبط تحت 1.0 بكسل جهاز لكل بكسل CSS إطلاقًا، سقف DPR للوضع الخفيف
  *   1.5 → 2.0، مقياس الإيماءة 0.65 → 0.75، أرضية الكيّافي 0.4 → 0.55،
@@ -98,7 +104,9 @@
  *   chart.getPerformanceInfo() → mode · effective · renderScale · dpr …
  *   تطبيق غير متصفح ولا يظهر في الـ UA؟ ضع قبل إنشاء الشارت:
  *     window.__BADICHARTS_APP__ = true
- *   تخصيص أدق: perf: { dprCap: 1.5, interactionScale: 0.65, adaptive: true }
+ *   تخصيص أدق: perf: { dprCap: 1.5, interactionScale: 0.65, adaptive: true,
+ *     uiDprCap: 3 }   — طبقة الواجهة تُرسم في السكون بدقة الجهاز الكاملة
+ *     (حتى 3×) ولا يخفضها سقف الوضع الخفيف (v2.52.0).
  *
  * التفاعل بالفارة / MOUSE MAP
  * ---------------------------------------------------------------------------
@@ -137,7 +145,7 @@ var Path2D = (typeof window !== 'undefined' && window.Path2D)
     })();
 
 /* ============================ VERSION ====================================== */
-const VERSION = '2.51.0';
+const VERSION = '2.52.0';
 const BADI_DEBUG = false; // Set to true to enable debug logging
 
 // v2.31.0/v2.32.0: the supported chart types (ids + display labels) — 20
@@ -1279,6 +1287,14 @@ class TradingChart {
     this._renderScale = 1;         // 1 = idle (full); < 1 while a gesture runs
     this._adaptWin = [];
     this._adaptLastT = 0;
+    // v2.52.0: UI-LAYER DPR — at REST this single canvas rasters at
+    // min(rawDpr, 3): no light-profile cap, so icons/buttons/text keep
+    // reference-platform sharpness while the user is actually looking at
+    // them (user report: "الايقونات ... نقصت جودتها كثيرا"). The temporary
+    // downscale stays gesture-only (the WebGL edition exempts its UI canvas
+    // entirely). perf.uiDprCap overrides the ceiling.
+    this._rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+    this._uiDprCapUser = (typeof _perfOpts.uiDprCap === 'number' && _perfOpts.uiDprCap > 0) ? _perfOpts.uiDprCap : 0;
     // v2.25.0 FIX (RTL text scrambling): canvas fillText applies the Unicode
     // bidi algorithm using the PAGE's direction by default ('inherit'), so in
     // an RTL document (dir="rtl", e.g. an Arabic UI) mixed labels like
@@ -2904,13 +2920,19 @@ class TradingChart {
       // devicePixelRatio = 3 rendered (and cached every indicator bitmap)
       // at full 3×. The cap is applied again on every re-read.
       const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+      this._rawDpr = rawDpr;              // v2.52.0: the UI layer tracks the RAW dpr
       const dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
       // v2.50.0: the BITMAP dpr — the cap above times the gesture render
       // scale. Idle = dpr; a drag/flick/zoom in speed mode rasterizes fewer
       // device pixels per frame and snaps back to full on release.
       // v2.51.0: FLOORED at 1.0 — never fewer device pixels than CSS pixels
       // (the same floor _bitmapDpr() applies).
-      const bd = Math.max(1, dpr * (this._renderScale || 1));
+      // v2.52.0: at REST the canvas takes the full UI dpr (no light cap) —
+      // icons/text stay reference-sharp while idle; only a running gesture
+      // keeps the capped×scaled bitmap.
+      const bd = (this._renderScale && this._renderScale < 1)
+        ? Math.max(1, dpr * this._renderScale)
+        : this._uiDpr();
       // v2.15.0 FIX (ResizeObserver FEEDBACK LOOP): when the canvas had no
       // CSS size, writing canvas.width changed its DISPLAY size (bitmaps
       // size a canvas without CSS), which fired the observer again, which
@@ -6132,9 +6154,12 @@ class TradingChart {
   // bitmap and resets the transform (classic "everything disappears" bug when
   // user render code experiments with the canvas). Detect and repair instantly.
   _fixCanvasWreck() {
-    // v2.50.0: the expected bitmap follows the gesture render scale — a
-    // deliberately lowered bitmap during a drag is NOT a wreck.
-    const bd = this._bitmapDpr ? this._bitmapDpr() : this.dpr;
+    // v2.52.0: the expected bitmap follows the perf state — the full UI dpr
+    // at rest (no light cap), the floored bitmap dpr during a gesture; a
+    // deliberately lowered bitmap mid-drag is NOT a wreck.
+    const bd = (this._renderScale && this._renderScale < 1 && this._bitmapDpr)
+      ? this._bitmapDpr()
+      : (this._uiDpr ? this._uiDpr() : this.dpr);
     const expW = Math.max(1, Math.floor(this.W * bd));
     const expH = Math.max(1, Math.floor(this.H * bd));
     if (this.canvas.width !== expW || this.canvas.height !== expH) {
@@ -7774,6 +7799,19 @@ class TradingChart {
     const bd = this.dpr * (this._renderScale || 1);
     return bd < 1 ? 1 : bd;
   }
+  // v2.52.0: the UI/rest resolution — icons, buttons, legend cards and text
+  // are READ while the chart is idle, so the idle frame rasters at
+  // min(rawDpr, 3) with NO light-profile cap (user report: "الايقونات ...
+  // نقصت جودتها كثيرا نريدها اثبتة وكون احسن جودة"). Only an active gesture
+  // rides the (floored) bitmap dpr; the instant it ends, the full-quality
+  // frame is back. Mirrors chart-webgl.js (which exempts its UI canvas
+  // entirely — separate bitmap).
+  _uiDpr() {
+    const raw = (this._rawDpr && isFinite(this._rawDpr)) ? this._rawDpr : (this.dpr || 1);
+    const cap = this._uiDprCapUser > 0 ? this._uiDprCapUser : 3;
+    const ud = Math.min(raw, cap);
+    return ud < 1 ? 1 : ud;
+  }
   // True while ANY continuous gesture owns the view (pan drag + flick
   // coasts, zoom glides, drawing/pane/axis drags, pinch). Hover moves are
   // deliberately NOT included — the crosshair must stay razor sharp.
@@ -7786,7 +7824,9 @@ class TradingChart {
   // Re-raster the bitmap at dpr × scale. Cheap: one canvas.width write.
   _applyRenderScale(s) {
     this._renderScale = s;
-    const bd = this._bitmapDpr();
+    // v2.52.0: idle (s >= 1) → the full UI dpr (no light cap); a running
+    // gesture (s < 1) → the classic floored bitmap dpr.
+    const bd = (s < 1) ? this._bitmapDpr() : this._uiDpr();
     const w = this.W, h = this.H;
     if (!(w > 0) || !(h > 0)) return;
     // v2.50.0 FIX (attribute-sized canvas): a canvas with no CSS size
@@ -7836,6 +7876,7 @@ class TradingChart {
   // Re-read devicePixelRatio under the CURRENT cap and re-raster.
   _recalcDpr() {
     const rawDpr = (window.devicePixelRatio && isFinite(window.devicePixelRatio)) ? window.devicePixelRatio : 1;
+    this._rawDpr = rawDpr;                // v2.52.0: keep the UI layer on the raw dpr
     this.dpr = Math.min(rawDpr, this._dprCap > 0 ? this._dprCap : (this._isMobile ? 2 : 3));
     this._applyRenderScale(this._renderScale || 1);
   }
@@ -7865,6 +7906,7 @@ class TradingChart {
       dpr: this.dpr,
       dprCap: this._dprCap || null,
       bitmapDpr: Math.round(this._bitmapDpr() * 100) / 100,
+      uiDpr: Math.round(this._uiDpr() * 100) / 100,   // v2.52.0: idle/UI raster — always full
       renderScale: this._renderScale || 1,
       interactionScale: this._interactionScale,
       adaptiveScale: this._adaptiveScale
